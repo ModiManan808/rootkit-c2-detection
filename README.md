@@ -1,4 +1,4 @@
-# eBPF-Based Detection Validation Against Kernel Rootkit and C2 Beaconing Techniques
+# Detection Validation Against Kernel Rootkit and C2 Beaconing Techniques
 
 **Domain:** Malware Analysis / Purple Teaming & Detection Engineering
 
