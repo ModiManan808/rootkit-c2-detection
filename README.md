@@ -2,7 +2,7 @@
 
 **Domain:** Malware Analysis / Purple Teaming & Detection Engineering
 
-> **Status: ~50% complete.** Module 1 (kernel rootkit + eBPF ground truth + baseline detection) is fully implemented and evidenced. The shared three-tier detection architecture is built. Module 2 (C2 beaconing) and Module 3 (gap-analysis reporting) are not yet started. See [Progress](#progress) below.
+> **Status:** Module 1 (kernel rootkit + eBPF ground truth + baseline detection) is complete. Module 2 (C2 beaconing simulation) is implemented with a loopback periodicity detector. The shared three-tier detection architecture is built. Module 3 (gap-analysis reporting) is pending. See [Progress](#progress) below.
 
 ---
 
@@ -35,7 +35,7 @@ Both are largely userland- and Windows-oriented. This project's contribution is 
 | Module | Contents |
 |---|---|
 | **Module 1: Kernel Rootkit** ✅ | LKM with syscall hooking, process hiding (`getdents64`), module self-hiding (`lsmod`), eBPF ground-truth probes, baseline detection check |
-| **Module 2: C2 Beaconing** ⏭️ | Periodic check-in agent with randomized intervals, network-level periodicity detection |
+| **Module 2: C2 Beaconing** | Periodic loopback check-ins with randomized intervals, network-level periodicity detection |
 | **Module 3: Gap Analysis & Reporting** ⏭️ | Ground-truth vs. detection comparison, auto-generated per-technique report |
 
 **Explicitly out of scope:** no interaction with real/third-party/production systems, no live malware samples, no persistence beyond the lab VM, no external exfiltration. Everything runs in an isolated VM.
@@ -63,7 +63,7 @@ rootkit-c2-detection/
 ├── ebpf/
 │   └── ground_truth_logs/        # eBPF probe output (module load, fork/exit events)
 ├── module1-rootkit/               # LKM: syscall hooking, process/module hiding
-├── module2-c2-beacon/             # Not started
+├── module2-c2-beacon/             # Loopback check-in agent and HTTP listener
 ├── module3-reporting/             # Not started
 ├── docs/
 │   └── evidence/                  # Saved run logs used as detection evidence
@@ -94,9 +94,29 @@ Three-tier design in `detection/`, independent of any single module so Module 2 
 - **Correlation tier** — compares adapter results against eBPF ground truth to produce a per-technique `DetectionStatus` (detected / missed / partial).
 - **Manual tier** — human-reviewed findings merged in alongside automated results.
 
+### Module 2 — C2 Beaconing (implemented, loopback verified)
+
+- The agent sends a fixed JSON check-in to `127.0.0.1:8765` with 5–15 seconds of jitter between requests. The listener records the UTC timestamp and peer address in a CSV.
+- The detector reports `DETECTED` for a source with at least 10 inter-arrival intervals and a relative standard deviation of 40% or less. This threshold is a lab heuristic that can also flag regular benign traffic.
+- A 15½-minute Windows loopback run recorded 98 check-ins. The detector reported `DETECTED` with a 9.59-second mean gap and 30.86% relative standard deviation. [Raw check-ins](docs/evidence/beacon_checkins.csv) · [Detector output](docs/evidence/beacon_detector_run.log)
+
+To reproduce in the lab VM, start the listener from the repository root with a fresh output path:
+
+```sh
+python3 module2-c2-beacon/listener.py docs/evidence/beacon_checkins_rerun.csv
+```
+
+In another terminal, run the agent for 15½ minutes and then analyze the CSV:
+
+```sh
+python3 module2-c2-beacon/beacon_agent.py --duration 930
+python3 -m detection.beacon_detector docs/evidence/beacon_checkins_rerun.csv
+```
+
+Stop the listener with Ctrl+C after the run.
+
 ### ⏭️ Not started
 
-- **Module 2 — C2 Beaconing**: periodic check-in agent, network-level periodicity detection.
 - **Module 3 — Gap Analysis & Reporting**: correlation output → auto-generated per-technique report (technique ID, evidence, impact, remediation). Report authored manually rather than auto-generated, per current plan.
 
 ---

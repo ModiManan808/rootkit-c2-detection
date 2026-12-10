@@ -1,0 +1,6 @@
+Evidence: docs/evidence/beacon_checkins.csv
+Relative standard deviation cutoff: 40%
+[DETECTED] 127.0.0.1 - likely C2 beacon
+  Check-ins: 98, intervals: 97
+  Mean gap: 9.59 s
+  Relative standard deviation: 30.86%
