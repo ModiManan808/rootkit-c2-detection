@@ -1,0 +1,13 @@
+Evidence: docs/evidence/benign_http_checkins.csv
+Relative standard deviation cutoff: 40%
+[MISSED] 127.0.0.1 - intervals exceed the relative standard deviation cutoff
+  Check-ins: 13, intervals: 12
+  Mean gap: 1.55 s
+  Relative standard deviation: 103.27%
+
+Evidence: docs/evidence/benign_http_run.pcap
+Relative standard deviation cutoff: 40%
+[MISSED] 127.0.0.1 - intervals exceed the relative standard deviation cutoff
+  Check-ins: 13, intervals: 12
+  Mean gap: 1.55 s
+  Relative standard deviation: 103.28%

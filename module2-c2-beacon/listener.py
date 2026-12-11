@@ -40,7 +40,7 @@ def main() -> None:
     try:
         with HTTPServer(("127.0.0.1", 8765), CheckInHandler) as server:
             with args.log_path.open("x", newline="", encoding="utf-8") as log_file:
-                writer = csv.writer(log_file)
+                writer = csv.writer(log_file, lineterminator="\n")
                 writer.writerow(("timestamp", "source"))
                 log_file.flush()
                 print(f"Listening on 127.0.0.1:8765. Writing {args.log_path}", flush=True)

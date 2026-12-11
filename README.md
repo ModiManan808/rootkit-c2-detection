@@ -2,10 +2,6 @@
 
 **Domain:** Malware Analysis / Purple Teaming & Detection Engineering
 
-> **Status:** Module 1 (kernel rootkit + eBPF ground truth + baseline detection) is complete. Module 2 (C2 beaconing simulation) is implemented with a loopback periodicity detector. The shared three-tier detection architecture is built. Module 3 (gap-analysis reporting) is pending. See [Progress](#progress) below.
-
----
-
 ## Problem Statement
 
 Organizations invest heavily in detection tools (EDR, SIEM, host-based monitoring) and generally assume these tools will catch real attacker behavior once deployed — an assumption that's rarely tested. This project asks a narrower, testable question:
@@ -16,7 +12,7 @@ Organizations invest heavily in detection tools (EDR, SIEM, host-based monitorin
 
 - Implement a real Linux kernel-level rootkit that hides a process and a kernel module via syscall hooking.
 - Implement a C2 beaconing simulator that mimics real covert, periodic outbound communication.
-- Build an eBPF-based instrumentation layer that observes both techniques at the kernel/network level, independent of any tool the rootkit itself could deceive.
+- Capture kernel events with independent eBPF instrumentation and record HTTP check-ins with a loopback packet capture.
 - Build a baseline detection layer (auditd, chkrootkit/rkhunter, custom eBPF alerting, basic traffic analysis) representing "what a typical monitoring setup would catch."
 - Compare ground-truth behavior against what the detection layer actually flags.
 - Auto-generate a structured gap-analysis report per technique.
@@ -34,9 +30,9 @@ Both are largely userland- and Windows-oriented. This project's contribution is 
 
 | Module | Contents |
 |---|---|
-| **Module 1: Kernel Rootkit** ✅ | LKM with syscall hooking, process hiding (`getdents64`), module self-hiding (`lsmod`), eBPF ground-truth probes, baseline detection check |
-| **Module 2: C2 Beaconing** | Periodic loopback check-ins with randomized intervals, network-level periodicity detection |
-| **Module 3: Gap Analysis & Reporting** ⏭️ | Ground-truth vs. detection comparison, auto-generated per-technique report |
+| **Module 1: Kernel Rootkit** | LKM with syscall hooking, process hiding (`getdents64`), module self-hiding (`lsmod`), eBPF ground-truth probes, baseline detection check |
+| **Module 2: C2 Beaconing** | Periodic loopback check-ins, packet capture, and CSV or PCAP periodicity detection |
+| **Module 3: Gap Analysis & Reporting** | Ground-truth vs. detection comparison, three Word reports and a combined summary |
 
 **Explicitly out of scope:** no interaction with real/third-party/production systems, no live malware samples, no persistence beyond the lab VM, no external exfiltration. Everything runs in an isolated VM.
 
@@ -47,7 +43,7 @@ Both are largely userland- and Windows-oriented. This project's contribution is 
 | Rootkit development | C, Linux Kernel Modules (LKM) |
 | Kernel/network instrumentation | eBPF (bcc / libbpf) |
 | Beaconing simulator | Python |
-| Baseline detection | auditd, chkrootkit, rkhunter, custom eBPF alerting, scapy / tshark |
+| Baseline detection | auditd, chkrootkit, rkhunter, custom eBPF alerting, Scapy |
 | Reporting engine | Python, python-docx |
 | Lab environment | Isolated Linux VM |
 
@@ -63,61 +59,62 @@ rootkit-c2-detection/
 ├── ebpf/
 │   └── ground_truth_logs/        # eBPF probe output (module load, fork/exit events)
 ├── module1-rootkit/               # LKM: syscall hooking, process/module hiding
-├── module2-c2-beacon/             # Loopback check-in agent and HTTP listener
-├── module3-reporting/             # Not started
+├── module2-c2-beacon/             # Loopback check-ins, HTTP listener, and packet capture
+├── module3-reporting/             # Word report generator
+├── run_pipeline.py                # Module 1 evidence replay and Module 2 capture or replay
 ├── docs/
-│   └── evidence/                  # Saved run logs used as detection evidence
+│   ├── evidence/                  # Saved logs and real loopback captures
+│   └── reports/                   # Generated gap reports
 ├── .gitignore
 └── README.md
 ```
 
 ---
 
-## Progress
+## Project Status
 
-### ✅ Module 1 — Kernel Rootkit (complete, evidenced)
+Implementation is complete for all three modules. The beacon, listener, capture, detector, and report pipeline passed functional checks on Windows loopback. A full run on a fresh Ubuntu VM remains pending and will be performed by the author. That run includes Module 1, which requires Linux and has archived evidence from an earlier lab run.
 
-- **Process hiding**: `getdents64` kretprobe hook, hides a target process from `ps`/`top`-style enumeration.
-- **Module self-hiding**: unlinks from the kernel's module list via `list_del`/`list_add`, hides from `lsmod`.
-- Both tested live against `ps`, `lsmod`, and `/proc`.
-- **eBPF ground-truth monitor**: module load + fork/exit tracepoints, confirmed catching both hidden events independent of the rootkit's manipulation.
-- **Baseline detection**:
-  - `auditd` — catches the `finit_module` syscall by name, but has no visibility into the `list_del`/`list_add` hiding itself.
-  - `chkrootkit` / `rkhunter` adapters — userland scanner baseline, integration complete.
-- Evidence logs saved under `docs/evidence/` (`ground_truth_run.log`, `auditd_module_load.log`).
+### ✅ Module 1 — Kernel Rootkit
 
-### ✅ Shared Detection Architecture (built)
+- Archived observations show the process absent from enumeration while direct `/proc` access confirmed it was alive. Module self-hiding was observed as an absent inventory entry after a confirmed load. [Demo transcript](docs/evidence/full_demo_transcript.log)
+- The transcript’s module-load and process-fork events are backed by the same-run eBPF log. The baseline tools were auditd, chkrootkit, and rkhunter. [Matching eBPF log](ebpf/ground_truth_logs/ground_truth_run.log)
 
-Three-tier design in `detection/`, independent of any single module so Module 2 can reuse it directly:
+### Shared Detection Architecture
 
 - **Adapter tier** — normalizes raw tool output (auditd, chkrootkit, rkhunter) into a common `DetectionResult` shape.
-- **Correlation tier** — compares adapter results against eBPF ground truth to produce a per-technique `DetectionStatus` (detected / missed / partial).
+- **Correlation tier** — compares detection output against eBPF and listener evidence to produce a per-technique `DetectionStatus` (detected / missed / partial).
 - **Manual tier** — human-reviewed findings merged in alongside automated results.
 
-### Module 2 — C2 Beaconing (implemented, loopback verified)
+### ✅ Module 2 — C2 Beaconing (loopback and PCAP verified on Windows)
 
 - The agent sends a fixed JSON check-in to `127.0.0.1:8765` with 5–15 seconds of jitter between requests. The listener records the UTC timestamp and peer address in a CSV.
 - The detector reports `DETECTED` for a source with at least 10 inter-arrival intervals and a relative standard deviation of 40% or less. This threshold is a lab heuristic that can also flag regular benign traffic.
 - A 15½-minute Windows loopback run recorded 98 check-ins. The detector reported `DETECTED` with a 9.59-second mean gap and 30.86% relative standard deviation. [Raw check-ins](docs/evidence/beacon_checkins.csv) · [Detector output](docs/evidence/beacon_detector_run.log)
+- A second Windows loopback run recorded 19 beacon check-ins. The detector returned `DETECTED` from both CSV and PCAP, with 23.20% relative standard deviation from the packet timestamps. It returned `MISSED` for 13 irregular benign requests on the same endpoint, with 103.28% relative standard deviation from the packet timestamps. [Beacon capture](docs/evidence/beacon_pcap_run.pcap) · [Beacon verdicts](docs/evidence/beacon_pcap_detector.log) · [Benign capture](docs/evidence/benign_http_run.pcap) · [Benign verdicts](docs/evidence/benign_http_detector.log)
 
-To reproduce in the lab VM, start the listener from the repository root with a fresh output path:
+### ✅ Module 3 — Gap Analysis & Reporting
+
+- Process hiding was `PARTIAL`. Chkrootkit reported a hidden-process warning without identifying the observed PID. [Process hiding report](docs/reports/rootkit_process_hiding.docx)
+- Module self-hiding was `MISSED` in the archived run. The eBPF load event matched the transcript and the live inventory check showed the module absent. [Module self-hiding report](docs/reports/rootkit_module_hiding.docx)
+- HTTP beaconing was `DETECTED` from the packet timing. [HTTP beaconing report](docs/reports/http_beaconing.docx) · [Combined summary](docs/reports/summary.docx)
+- Both hiding behaviors map to Rootkit under Stealth in current Enterprise ATT&CK, which split the former Defense Evasion tactic. HTTP beaconing maps to Web Protocols under Command and Control. [T1014](https://attack.mitre.org/techniques/T1014/) · [ATT&CK v19 changes](https://attack.mitre.org/resources/updates/updates-april-2026/) · [T1071.001](https://attack.mitre.org/techniques/T1071/001/)
+
+## How to run on Ubuntu
+
+Follow the [Ubuntu VM setup](docs/ubuntu-setup.md). From the repository root, run the Python pipeline with a fresh output directory:
 
 ```sh
-python3 module2-c2-beacon/listener.py docs/evidence/beacon_checkins_rerun.csv
+sudo "$PWD/.venv/bin/python" run_pipeline.py runs/ubuntu --duration 180
 ```
 
-In another terminal, run the agent for 15½ minutes and then analyze the CSV:
+This replays archived Module 1 evidence, captures fresh Module 2 loopback traffic, and writes detector output and Word reports under `runs/ubuntu/`. The `--replay` flag uses the archived Module 2 captures and runs without elevated capture permissions:
 
 ```sh
-python3 module2-c2-beacon/beacon_agent.py --duration 930
-python3 -m detection.beacon_detector docs/evidence/beacon_checkins_rerun.csv
+.venv/bin/python run_pipeline.py runs/replay --replay
 ```
 
-Stop the listener with Ctrl+C after the run.
-
-### ⏭️ Not started
-
-- **Module 3 — Gap Analysis & Reporting**: correlation output → auto-generated per-technique report (technique ID, evidence, impact, remediation). Report authored manually rather than auto-generated, per current plan.
+Use the [Ubuntu test checklist](docs/ubuntu-test-checklist.md) to record the fresh VM results.
 
 ---
 
@@ -129,4 +126,4 @@ Stop the listener with Ctrl+C after the run.
 
 ## Expected Outcome
 
-A working lab demonstration in which a real kernel rootkit and a real C2 beacon are executed against a baseline detection setup, with eBPF-based instrumentation proving exactly what happened at the system level regardless of what the detection layer reported — giving a concrete, evidence-based answer to "does this detection setup actually work," rather than an assumption.
+The lab workflow combines archived kernel observations with fresh or archived HTTP timing evidence. The resulting reports show which baseline tools flagged the observed behavior and where coverage was partial or missing.

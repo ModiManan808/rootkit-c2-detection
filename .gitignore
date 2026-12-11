@@ -11,5 +11,22 @@ modules.order
 __pycache__/
 *.py[cod]
 .venv/
+venv/
+.pytest_cache/
 .env
 .vscode/
+
+# Disposable captures, reports, and verification environments
+/runs/
+.tmp/
+rootkit-validation-*/
+*.pcap
+*.pcapng
+*.csv
+
+# Curated evidence checked into the repository
+!/docs/evidence/beacon_checkins.csv
+!/docs/evidence/beacon_pcap_checkins.csv
+!/docs/evidence/beacon_pcap_run.pcap
+!/docs/evidence/benign_http_checkins.csv
+!/docs/evidence/benign_http_run.pcap

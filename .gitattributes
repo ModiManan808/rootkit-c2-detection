@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.docx binary
+*.pcap binary
+*.pcapng binary
+docs/evidence/full_demo_transcript.log -text

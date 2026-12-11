@@ -1,9 +1,9 @@
-"""Flag regular HTTP check-in timing in a listener CSV."""
+"""Flag regular HTTP check-in timing in a listener CSV or lab packet capture."""
 
 import argparse
 import csv
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from statistics import mean, pstdev
 
@@ -14,9 +14,9 @@ MIN_INTERVALS = 10
 MAX_RELATIVE_STDEV = 0.40
 
 
-def run(log_path: str | Path) -> list[DetectionResult]:
+def read_csv(log_path: Path):
     arrivals = defaultdict(list)
-    with Path(log_path).open(newline="", encoding="utf-8") as log_file:
+    with log_path.open(newline="", encoding="utf-8") as log_file:
         rows = csv.reader(log_file, strict=True)
         if next(rows, None) != ["timestamp", "source"]:
             raise ValueError("expected a timestamp,source CSV header")
@@ -29,6 +29,40 @@ def run(log_path: str | Path) -> list[DetectionResult]:
             except ValueError as exc:
                 raise ValueError(f"invalid timestamp or source on line {rows.line_num}") from exc
             arrivals[source].append(timestamp)
+    return arrivals
+
+
+def read_pcap(log_path: Path):
+    try:
+        from scapy.all import IP, TCP, PcapReader, Scapy_Exception
+    except ImportError as exc:
+        raise ValueError("install Scapy to read packet captures") from exc
+
+    arrivals = defaultdict(list)
+    seen = set()
+    try:
+        with log_path.open("rb") as capture, PcapReader(capture) as packets:
+            for packet in packets:
+                if IP not in packet or TCP not in packet:
+                    continue
+                ip, tcp = packet[IP], packet[TCP]
+                if ip.dst != "127.0.0.1" or tcp.dport != 8765:
+                    continue
+                # shortcut: request line must fit in its first segment, use TCP reassembly for broader captures
+                if not bytes(tcp.payload).startswith(b"POST /check-in HTTP/1."):
+                    continue
+                request = (ip.src, tcp.sport, tcp.seq)
+                if request not in seen:
+                    seen.add(request)
+                    arrivals[ip.src].append(datetime.fromtimestamp(float(packet.time), timezone.utc))
+    except Scapy_Exception as exc:
+        raise ValueError(f"invalid packet capture: {exc}") from exc
+    return arrivals
+
+
+def run(log_path: str | Path) -> list[DetectionResult]:
+    path = Path(log_path)
+    arrivals = read_pcap(path) if path.suffix.lower() in {".pcap", ".pcapng"} else read_csv(path)
 
     results = []
     for source, timestamps in sorted(arrivals.items()):
@@ -76,7 +110,7 @@ def main() -> None:
     try:
         results = run(args.log_path)
     except (OSError, ValueError, csv.Error) as exc:
-        parser.exit(1, f"Could not read check-in log: {exc}\n")
+        parser.exit(1, f"Could not read check-in evidence: {exc}\n")
 
     print(f"Evidence: {args.log_path.as_posix()}")
     print(f"Relative standard deviation cutoff: {MAX_RELATIVE_STDEV:.0%}")

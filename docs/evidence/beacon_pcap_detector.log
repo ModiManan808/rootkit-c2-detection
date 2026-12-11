@@ -1,0 +1,13 @@
+Evidence: docs/evidence/beacon_pcap_checkins.csv
+Relative standard deviation cutoff: 40%
+[DETECTED] 127.0.0.1 - likely C2 beacon
+  Check-ins: 19, intervals: 18
+  Mean gap: 9.74 s
+  Relative standard deviation: 23.21%
+
+Evidence: docs/evidence/beacon_pcap_run.pcap
+Relative standard deviation cutoff: 40%
+[DETECTED] 127.0.0.1 - likely C2 beacon
+  Check-ins: 19, intervals: 18
+  Mean gap: 9.74 s
+  Relative standard deviation: 23.20%
