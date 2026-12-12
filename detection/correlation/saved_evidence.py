@@ -18,6 +18,7 @@ def rootkit_findings(transcript_path: Path, ground_truth_path: Path) -> list[Gap
     if not all((marker, table_marker, verdict_marker)):
         raise ValueError("Module 1 transcript lacks a complete per-event baseline and tool output")
     module_loads = set(re.findall(r"^\[GROUND TRUTH\] module load: [^\n]+", ground_truth, re.M))
+    rkhunter_version = re.search(r"\[ Rootkit Hunter version ([^\]\n]+) \]", transcript)
 
     findings = []
     for is_process, module, name in (
@@ -74,7 +75,11 @@ def rootkit_findings(transcript_path: Path, ground_truth_path: Path) -> list[Gap
             related.append("chkrootkit")
         if is_process and chkproc:
             notes.append(f"Related chkrootkit warning without PID attribution: {chkproc[1].strip()}")
-        notes.append("Coverage is scoped to this run. Whole-system scanner warnings alone do not identify the hidden object.")
+        notes.append(
+            f"Archived tool context: rkhunter {rkhunter_version[1] if rkhunter_version else 'version unrecorded'}. "
+            "Exact kernel release and auditd, chkrootkit and BCC versions are unrecorded in these findings."
+        )
+        notes.append("Whole-system scanner warnings alone do not identify the hidden object.")
         findings.append(GapAnalysisEntry(
             technique_id="T1014",
             technique_name=name,
@@ -83,7 +88,7 @@ def rootkit_findings(transcript_path: Path, ground_truth_path: Path) -> list[Gap
             missed_by=[tool for tool in TOOLS if tool not in related],
             overall_status=DetectionStatus.PARTIAL if related else DetectionStatus.MISSED,
             evidence_paths=[transcript_path.as_posix(), ground_truth_path.as_posix()],
-            notes="\n".join(notes),
+            notes="\n".join(notes).replace("[GROUND TRUTH]", "[eBPF cross-view]"),
         ))
     return findings
 

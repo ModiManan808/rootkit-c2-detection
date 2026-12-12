@@ -12,9 +12,9 @@ Organizations invest heavily in detection tools (EDR, SIEM, host-based monitorin
 
 - Implement a real Linux kernel-level rootkit that hides a process and a kernel module via syscall hooking.
 - Implement a C2 beaconing simulator that mimics real covert, periodic outbound communication.
-- Capture kernel events with independent eBPF instrumentation and record HTTP check-ins with a loopback packet capture.
+- Observe kernel lifecycle events through an eBPF cross-view sensor and record HTTP check-ins with a loopback packet capture.
 - Build a baseline detection layer (auditd, chkrootkit/rkhunter, custom eBPF alerting, basic traffic analysis) representing "what a typical monitoring setup would catch."
-- Compare ground-truth behavior against what the detection layer actually flags.
+- Compare the lab observations against what the detection layer flags.
 - Auto-generate a structured gap-analysis report per technique.
 
 ## Background
@@ -30,9 +30,9 @@ Both are largely userland- and Windows-oriented. This project's contribution is 
 
 | Module | Contents |
 |---|---|
-| **Module 1: Kernel Rootkit** | LKM with syscall hooking, process hiding (`getdents64`), module self-hiding (`lsmod`), eBPF ground-truth probes, baseline detection check |
+| **Module 1: Kernel Rootkit** | LKM with syscall hooking, process and module hiding, eBPF cross-view evidence, and baseline detection |
 | **Module 2: C2 Beaconing** | Periodic loopback check-ins, packet capture, and CSV or PCAP periodicity detection |
-| **Module 3: Gap Analysis & Reporting** | Ground-truth vs. detection comparison, three Word reports and a combined summary |
+| **Module 3: Gap Analysis & Reporting** | Lab evidence and detector comparison, three Word reports and a combined summary |
 
 **Explicitly out of scope:** no interaction with real/third-party/production systems, no live malware samples, no persistence beyond the lab VM, no external exfiltration. Everything runs in an isolated VM.
 
@@ -54,7 +54,7 @@ rootkit-c2-detection/
 ├── detection/                   # Shared three-tier detection architecture
 │   ├── detection_result.py      # DetectionResult / GapAnalysisEntry schema
 │   ├── adapters/                # Per-tool adapters (auditd, chkrootkit, rkhunter, ...)
-│   ├── correlation/              # Ground-truth vs. adapter correlation logic
+│   ├── correlation/              # Compare lab observations with detector output
 │   └── manual/                   # Human-reviewed findings
 ├── ebpf/
 │   └── ground_truth_logs/        # eBPF probe output (module load, fork/exit events)
@@ -79,6 +79,8 @@ Implementation is complete for all three modules. The beacon, listener, capture,
 
 - Archived observations show the process absent from enumeration while direct `/proc` access confirmed it was alive. Module self-hiding was observed as an absent inventory entry after a confirmed load. [Demo transcript](docs/evidence/full_demo_transcript.log)
 - The transcript’s module-load and process-fork events are backed by the same-run eBPF log. The baseline tools were auditd, chkrootkit, and rkhunter. [Matching eBPF log](ebpf/ground_truth_logs/ground_truth_run.log)
+- eBPF provides an independent observation path relative to the userspace-visible inventory. Its probes, maps and transport still depend on kernel integrity.
+- The lifecycle ledger reconciles observed generations against procfs and sysfs. Synthetic checks passed. Live attachment, benign calibration, and specimen validation remain pending on Ubuntu. [Lifecycle experiment](docs/lifecycle-cross-view.md)
 
 ### Shared Detection Architecture
 
@@ -89,7 +91,7 @@ Implementation is complete for all three modules. The beacon, listener, capture,
 ### ✅ Module 2 — C2 Beaconing (loopback and PCAP verified on Windows)
 
 - The agent sends a fixed JSON check-in to `127.0.0.1:8765` with 5–15 seconds of jitter between requests. The listener records the UTC timestamp and peer address in a CSV.
-- The detector reports `DETECTED` for a source with at least 10 inter-arrival intervals and a relative standard deviation of 40% or less. This threshold is a lab heuristic that can also flag regular benign traffic.
+- The detector reports `DETECTED` for a source with at least 10 inter-arrival intervals and relative standard deviation at or below the configured cutoff. It warns and falls back to 40% without a fit. Regular benign traffic can still trigger it. [Calibration methodology](docs/calibration-methodology.md)
 - A 15½-minute Windows loopback run recorded 98 check-ins. The detector reported `DETECTED` with a 9.59-second mean gap and 30.86% relative standard deviation. [Raw check-ins](docs/evidence/beacon_checkins.csv) · [Detector output](docs/evidence/beacon_detector_run.log)
 - A second Windows loopback run recorded 19 beacon check-ins. The detector returned `DETECTED` from both CSV and PCAP, with 23.20% relative standard deviation from the packet timestamps. It returned `MISSED` for 13 irregular benign requests on the same endpoint, with 103.28% relative standard deviation from the packet timestamps. [Beacon capture](docs/evidence/beacon_pcap_run.pcap) · [Beacon verdicts](docs/evidence/beacon_pcap_detector.log) · [Benign capture](docs/evidence/benign_http_run.pcap) · [Benign verdicts](docs/evidence/benign_http_detector.log)
 
@@ -98,6 +100,7 @@ Implementation is complete for all three modules. The beacon, listener, capture,
 - Process hiding was `PARTIAL`. Chkrootkit reported a hidden-process warning without identifying the observed PID. [Process hiding report](docs/reports/rootkit_process_hiding.docx)
 - Module self-hiding was `MISSED` in the archived run. The eBPF load event matched the transcript and the live inventory check showed the module absent. [Module self-hiding report](docs/reports/rootkit_module_hiding.docx)
 - HTTP beaconing was `DETECTED` from the packet timing. [HTTP beaconing report](docs/reports/http_beaconing.docx) · [Combined summary](docs/reports/summary.docx)
+- These are experimental results scoped to the recorded lab conditions. Tracee 0.24.1 has separate out-of-box and tuned rows. Both are `NOT RUN` pending the author's Ubuntu trials. [Tracee protocol](docs/tracee-comparison.md)
 - Both hiding behaviors map to Rootkit under Stealth in current Enterprise ATT&CK, which split the former Defense Evasion tactic. HTTP beaconing maps to Web Protocols under Command and Control. [T1014](https://attack.mitre.org/techniques/T1014/) · [ATT&CK v19 changes](https://attack.mitre.org/resources/updates/updates-april-2026/) · [T1071.001](https://attack.mitre.org/techniques/T1071/001/)
 
 ## How to run on Ubuntu

@@ -185,7 +185,7 @@ def preflight_check_ground_truth() -> None:
     takes 6 seconds. Catching it at Step 5 means you've already loaded
     both modules and have to redo the whole run.
     """
-    step_header(0, "Pre-flight check - is the eBPF ground truth monitor actually live?")
+    step_header(0, "Pre-flight check - is the eBPF cross-view sensor live?")
     if not GROUND_TRUTH_LOG.exists():
         bad(f"{GROUND_TRUTH_LOG} does not exist yet.")
         print("\nStart the monitor in its own terminal FIRST, then re-run this script:")
@@ -310,10 +310,10 @@ def main() -> None:
         print(f"{BOLD}{GREEN}>>> THE GAP, CONFIRMED: lsmod lies, /proc/hide_ctl proves it's loaded. <<<{RESET}")
     else:
         print(f"{BOLD}{YELLOW}>>> Module self-hiding did not fully take effect - see [!!] lines above. <<<{RESET}")
-    pause("Now check what eBPF ground truth saw.")
+    pause("Now check the eBPF cross-view observations.")
 
     # ---- Step 5: eBPF ground truth -----------------------------------------
-    step_header(5, "eBPF ground truth - independent of the rootkit's lies")
+    step_header(5, "eBPF cross-view sensor - independent of the userspace-visible inventory")
     if not GROUND_TRUTH_LOG.exists():
         bad(f"{GROUND_TRUTH_LOG} not found.")
         print("   Start it in another terminal first:")
@@ -341,7 +341,7 @@ def main() -> None:
 
         print(f"\n{CYAN}(For context, last 5 lines overall - mostly unrelated fork/exit noise):{RESET}")
         run(["tail", "-n", "5", str(GROUND_TRUTH_LOG)])
-    pause("Ground truth shows the real module loads + the real fork, regardless of hiding.")
+    pause("Compare the eBPF load and fork observations with the userspace inventory. Both views rely on the kernel.")
 
     # ---- Step 6: baseline detection adapters -------------------------------
     step_header(6, "Baseline detection - what would a typical setup catch?")
@@ -426,7 +426,7 @@ def main() -> None:
     print(f"\n{BOLD}{'=' * 72}")
     print("VERDICT (computed from this run's actual tool output)")
     print(f"{'=' * 72}{RESET}")
-    ok("Ground truth confirms: both module loads and the hidden process really happened.")
+    note("Compare the module and process observations with the userspace inventory checks from this run.")
     for source, entries in sorted(by_source.items()):
         statuses = {e.status for e in entries}
         if DetectionStatus.DETECTED in statuses:

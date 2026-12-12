@@ -37,8 +37,12 @@ class GapReportTests(unittest.TestCase):
                     ):
                         self.assertIn(value, text)
             summary = Document(output / "summary.docx")
-            table, = summary.tables
+            table, tracee = summary.tables
             self.assertEqual([row.cells[2].text for row in table.rows[1:]], [item[2] for item in expected])
+            self.assertEqual(
+                [(row.cells[1].text, row.cells[2].text) for row in tracee.rows[1:]],
+                [("out-of-box", "NOT RUN"), ("tuned", "NOT RUN")] * 2,
+            )
             sources = [p.text for p in summary.paragraphs if p.style.name == "List Bullet"]
             self.assertEqual(len(sources), 4)
             self.assertTrue(all((ROOT / source).is_file() for source in sources))

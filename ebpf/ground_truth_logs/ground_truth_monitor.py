@@ -74,7 +74,7 @@ def handle_process(cpu, data, size):
 b["module_events"].open_perf_buffer(handle_module)
 b["process_events"].open_perf_buffer(handle_process)
 
-print("eBPF ground-truth monitor running. Ctrl+C to stop.")
+print("eBPF cross-view sensor running. Ctrl+C to stop.")
 while True:
     try:
         b.perf_buffer_poll()

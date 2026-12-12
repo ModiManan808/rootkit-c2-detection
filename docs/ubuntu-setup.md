@@ -26,7 +26,7 @@ python -m detection.beacon_detector runs/ubuntu-benign/traffic.pcap
 
 Expect `DETECTED` for the beacon and `MISSED` for the 13-request irregular control, with matching counts for the CSV and packet capture in each run. Timing values vary with scheduling. The PCAP reader counts unique lab HTTP request starts and uses capture timestamps. It requires the request line in one TCP segment and does not infer server acceptance. The CSV records accepted check-ins.
 
-The irregular control sends valid local requests in bursts with pauses. A missed verdict on this sample tests one kind of benign traffic. Regular benign polling can still trigger the 40% cutoff.
+The irregular control sends valid local requests in bursts with pauses. A missed verdict on this sample tests one kind of benign traffic. Regular benign polling can still trigger the detector. The cutoff falls back to 40% until a configuration is fitted. [Calibration methodology](calibration-methodology.md)
 
 ## Generate the gap reports
 

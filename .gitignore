@@ -15,11 +15,14 @@ venv/
 .pytest_cache/
 .env
 .vscode/
+/.planning/
 
 # Disposable captures, reports, and verification environments
 /runs/
 .tmp/
 rootkit-validation-*/
+/detection/calibration.json
+/detection/calibration.json.lock
 *.pcap
 *.pcapng
 *.csv

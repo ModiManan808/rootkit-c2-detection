@@ -8,6 +8,7 @@ from docx import Document
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from detection.adapters.tracee_adapter import comparison_rows
 from detection.correlation.saved_evidence import beacon_finding, rootkit_findings
 
 EVIDENCE_DIR = Path("docs/evidence")
@@ -45,9 +46,13 @@ METADATA = (
 )
 
 
-def generate(output_dir: Path, transcript: Path, ebpf_log: Path, beacon_log: Path, pcap: Path | None) -> None:
+def generate(
+    output_dir: Path, transcript: Path, ebpf_log: Path, beacon_log: Path, pcap: Path | None,
+    tracee_out_of_box: Path | None = None, tracee_tuned: Path | None = None,
+) -> None:
     findings = rootkit_findings(transcript, ebpf_log)
     findings.append(beacon_finding(beacon_log, pcap))
+    tracee = comparison_rows(tracee_out_of_box, tracee_tuned)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     outputs = [output_dir / f"{entry[0]}.docx" for entry in METADATA]
@@ -59,8 +64,9 @@ def generate(output_dir: Path, transcript: Path, ebpf_log: Path, beacon_log: Pat
     summary = Document()
     summary.add_heading("Detection gap summary", 0)
     summary.add_paragraph(
-        "Module 1 findings use archived Linux lab evidence. The HTTP result describes the supplied "
-        "loopback evidence. Verdicts apply to these observations and baselines."
+        "These are experimental observations from the supplied lab evidence, under the recorded tool versions "
+        "and kernel configurations. The primary verdicts use archived Module 1 evidence and the supplied "
+        "HTTP timing sample. Tracee trials appear separately below."
     )
     table = summary.add_table(rows=1, cols=3)
     table.style = "Light Shading Accent 1"
@@ -78,11 +84,21 @@ def generate(output_dir: Path, transcript: Path, ebpf_log: Path, beacon_log: Pat
         references[row.technique_id] = reference
         report.add_heading("Detection status", level=1)
         report.add_paragraph(status)
+        report.add_paragraph("Experimental observation from this lab under the conditions recorded with the evidence.")
         report.add_heading("Supporting evidence", level=1)
         for evidence in row.evidence_paths:
             report.add_paragraph(evidence, style="List Bullet")
         for line in row.notes.splitlines():
             report.add_paragraph(line)
+        if row.technique_id == "T1014":
+            report.add_paragraph(
+                "eBPF provides an independent observation path relative to the userspace-visible process "
+                "and module inventories. Both observation paths depend on kernel integrity."
+            )
+            report.add_heading("Tracee comparison", level=1)
+            for mode, verdict, context in tracee["process" if path.stem == "rootkit_process_hiding" else "module"]:
+                report.add_paragraph(f"{mode} — {verdict}")
+                report.add_paragraph(context)
         report.add_heading("Business impact", level=1)
         report.add_paragraph(impact)
         report.add_heading("Remediation", level=1)
@@ -99,6 +115,15 @@ def generate(output_dir: Path, transcript: Path, ebpf_log: Path, beacon_log: Pat
     summary.add_heading("MITRE ATT&CK references", level=1)
     for reference in references.values():
         summary.add_paragraph(reference)
+    summary.add_heading("Tracee comparison", level=1)
+    comparison = summary.add_table(rows=1, cols=4)
+    comparison.style = table.style
+    for cell, label in zip(comparison.rows[0].cells, ("Technique", "Mode", "Status", "Trial evidence"), strict=True):
+        cell.text = label
+    for finding, rows in zip(findings[:2], tracee.values(), strict=True):
+        for mode, status, context in rows:
+            for cell, value in zip(comparison.add_row().cells, (finding.technique_name, mode, status, context), strict=True):
+                cell.text = value
     with summary_path.open("xb") as output:
         summary.save(output)
     print(f"Summary: {summary_path.as_posix()}")
@@ -110,6 +135,8 @@ def main() -> None:
     parser.add_argument("--ebpf-log", type=Path, default=Path("ebpf/ground_truth_logs/ground_truth_run.log"))
     parser.add_argument("--beacon-log", type=Path, help="listener CSV or PCAP with lab check-in observations")
     parser.add_argument("--beacon-pcap", type=Path, help="same-run packet capture to compare against the beacon log")
+    parser.add_argument("--tracee-out-of-box", type=Path, help="Tracee out-of-box trial manifest")
+    parser.add_argument("--tracee-tuned", type=Path, help="Tracee tuned trial manifest")
     parser.add_argument("--output-dir", type=Path, default=Path("docs/reports"))
     args = parser.parse_args()
     beacon_log = args.beacon_log or EVIDENCE_DIR / "beacon_pcap_checkins.csv"
@@ -117,7 +144,8 @@ def main() -> None:
     if args.beacon_log is None and pcap is None:
         pcap = EVIDENCE_DIR / "beacon_pcap_run.pcap"
     try:
-        generate(args.output_dir, args.transcript, args.ebpf_log, beacon_log, pcap)
+        generate(args.output_dir, args.transcript, args.ebpf_log, beacon_log, pcap,
+                 args.tracee_out_of_box, args.tracee_tuned)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"Report generation failed: {exc}\n")
 

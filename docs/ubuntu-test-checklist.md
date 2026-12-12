@@ -13,6 +13,8 @@ Review the evidence from your separate Module 1 lab run. Use the [archived demo 
 
 Keep the new transcript and eBPF log together. PIDs and times should agree within the new run and will differ from the archived example.
 
+Use the [lifecycle experiment](lifecycle-cross-view.md) to calibrate and verify the new cross-view sensor, and the [Tracee protocol](tracee-comparison.md) for two separate comparison windows.
+
 ## 2. Module 2 — Beacon capture and benign control
 
 - [ ] Capture the beacon and analyze both evidence formats.
@@ -24,7 +26,7 @@ Keep the new transcript and eBPF log together. PIDs and times should agree withi
   python -m detection.beacon_detector runs/ubuntu-beacon/traffic.pcap
   ```
 
-  **Pass:** The capture exits successfully and prints `Acknowledged check-ins: ...`. The packet preview shows IPv4 loopback traffic on TCP port 8765. Both detector runs report `[DETECTED] 127.0.0.1`, matching request counts, at least 10 intervals, and relative standard deviation at or below 40%.
+  **Pass:** The capture exits successfully and prints `Acknowledged check-ins: ...`. The packet preview shows IPv4 loopback traffic on TCP port 8765. Both detector runs report `[DETECTED] 127.0.0.1`, matching request counts, at least 10 intervals, and relative standard deviation at or below the displayed cutoff.
 
   **Fail:** The listener or capture reports an error, the PCAP is empty, counts differ, or either detector returns `MISSED`. Keep `runs/ubuntu-beacon/listener.log` with the CSV and PCAP for diagnosis.
 
@@ -36,7 +38,7 @@ Keep the new transcript and eBPF log together. PIDs and times should agree withi
   python -m detection.beacon_detector runs/ubuntu-benign/traffic.pcap
   ```
 
-  **Pass:** The capture reports 13 acknowledged requests. Both detectors report `[MISSED]` with 13 requests, 12 intervals, and relative standard deviation above 40%.
+  **Pass:** The capture reports 13 acknowledged requests. Both detectors report `[MISSED]` with 13 requests, 12 intervals, and relative standard deviation above the displayed cutoff.
 
   **Fail:** Either detector flags the benign control or has too few samples to assess it. An insufficient-samples `MISSED` does not pass this step.
 

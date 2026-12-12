@@ -7,11 +7,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from statistics import mean, pstdev
 
+from detection.calibration import DEFAULT_CONFIG, setting
 from detection.detection_result import DetectionResult, DetectionStatus, Tier
 
 MIN_INTERVALS = 10
-# shortcut: fixed lab cutoff for 5-15 s jitter, calibrate against real traffic before wider use
-MAX_RELATIVE_STDEV = 0.40
 
 
 def read_csv(log_path: Path):
@@ -60,24 +59,41 @@ def read_pcap(log_path: Path):
     return arrivals
 
 
-def run(log_path: str | Path) -> list[DetectionResult]:
+def timing_stats(log_path: str | Path):
     path = Path(log_path)
     arrivals = read_pcap(path) if path.suffix.lower() in {".pcap", ".pcapng"} else read_csv(path)
 
-    results = []
     for source, timestamps in sorted(arrivals.items()):
         timestamps.sort()
         intervals = [(end - start).total_seconds() for start, end in zip(timestamps, timestamps[1:])]
         mean_seconds = mean(intervals) if intervals else 0.0
         relative_stdev = pstdev(intervals) / mean_seconds if mean_seconds > 0 else None
+        yield {
+            "source": source,
+            "check_ins": len(timestamps),
+            "intervals": len(intervals),
+            "mean_seconds": mean_seconds,
+            "relative_stdev": relative_stdev,
+        }
 
-        if len(intervals) < MIN_INTERVALS:
+
+def load_cutoff(path: Path = DEFAULT_CONFIG) -> float:
+    return float(setting(path, "beacon", "relative_stdev_cutoff", 0.40))
+
+
+def run(log_path: str | Path, *, cutoff: float | None = None) -> list[DetectionResult]:
+    if cutoff is None:
+        cutoff = load_cutoff()
+    results = []
+    for stats in timing_stats(log_path):
+        relative_stdev = stats["relative_stdev"]
+        if stats["intervals"] < MIN_INTERVALS:
             status = DetectionStatus.MISSED
             notes = f"at least {MIN_INTERVALS} intervals required"
         elif relative_stdev is None:
             status = DetectionStatus.MISSED
             notes = "timestamps have zero time span"
-        elif relative_stdev <= MAX_RELATIVE_STDEV:
+        elif relative_stdev <= cutoff:
             status = DetectionStatus.DETECTED
             notes = "likely C2 beacon"
         else:
@@ -91,13 +107,7 @@ def run(log_path: str | Path) -> list[DetectionResult]:
             tier=Tier.ADAPTER,
             status=status,
             evidence_path=str(log_path),
-            raw_output={
-                "source": source,
-                "check_ins": len(timestamps),
-                "intervals": len(intervals),
-                "mean_seconds": mean_seconds,
-                "relative_stdev": relative_stdev,
-            },
+            raw_output=stats,
             notes=notes,
         ))
     return results
@@ -106,14 +116,16 @@ def run(log_path: str | Path) -> list[DetectionResult]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log_path", type=Path)
+    parser.add_argument("--calibration", type=Path, default=DEFAULT_CONFIG)
     args = parser.parse_args()
     try:
-        results = run(args.log_path)
+        cutoff = load_cutoff(args.calibration)
+        results = run(args.log_path, cutoff=cutoff)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(1, f"Could not read check-in evidence: {exc}\n")
 
     print(f"Evidence: {args.log_path.as_posix()}")
-    print(f"Relative standard deviation cutoff: {MAX_RELATIVE_STDEV:.0%}")
+    print(f"Relative standard deviation cutoff: {cutoff:.2%}")
     if not results:
         print("[MISSED] No check-ins")
     for result in results:
