@@ -8,9 +8,11 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from ebpf import preflight, run_lifecycle as runner
+from ebpf.lifecycle_monitor import trial
 
 
 def write_rows(path, *rows, mode="w"):
@@ -39,6 +41,7 @@ class PreflightTests(unittest.TestCase):
             patch.object(preflight.os, "geteuid", return_value=0, create=True),
             patch.object(preflight.os, "access", return_value=True) as access,
             patch.object(preflight.subprocess, "run") as probe,
+            patch.object(preflight, "package_versions"),
         ):
             probe.return_value.stdout = "3.12.3\n/usr/lib/python3/dist-packages/bcc/__init__.py\n"
             result = preflight.check()
@@ -55,6 +58,20 @@ class PreflightTests(unittest.TestCase):
             errors = preflight.check()["errors"]
             self.assertTrue(any("Required tracepoints unavailable" in error for error in errors))
             self.assertTrue(any("No module named bcc" in error for error in errors))
+
+    def test_package_inventory_preserves_partial_results(self):
+        result = {}
+        stdout = ("python3-bpfcc\tinstalled\t0.35.0+ds-1ubuntu2\n"
+                  "libllvm21:amd64\tinstalled\t1:21.1.8-1\n"
+                  "clang\tconfig-files\t1:21.1.8-1\n")
+        query = subprocess.CompletedProcess([], 1, stdout, "optional package missing")
+        with patch.object(preflight.subprocess, "run", return_value=query) as run:
+            preflight.package_versions(result)
+        self.assertEqual(result["installed_packages"], {
+            "python3-bpfcc": "0.35.0+ds-1ubuntu2", "libllvm21:amd64": "1:21.1.8-1",
+        })
+        self.assertEqual(result["package_query_note"], "optional package missing")
+        self.assertIn("libbpfcc", run.call_args.args[0])
 
 
 class SupervisorTests(unittest.TestCase):
@@ -96,6 +113,42 @@ class SupervisorTests(unittest.TestCase):
         child.poll.return_value = None
         with self.assertRaisesRegex(runner.TrialError, "invalid JSON"):
             runner.wait_ready(child, self.journal, 1, 90)
+
+    def test_compilation_failure_is_retained_and_never_launches_workload(self):
+        diagnostic = b"include/linux/fs.h: error: static assertion failed\n"
+        failure = "Failed to compile BPF module lifecycle.bpf.c"
+        for exited in (True, False):
+            with self.subTest(exited=exited):
+                output = self.root / f"compile-{exited}"
+                monitor = Mock(pid=42, returncode=1 if exited else None)
+                monitor.poll.side_effect = [1, 1, 1] if exited else [None, None, 1]
+
+                def launch(command, **streams):
+                    streams["stderr"].write(diagnostic)
+                    bcc = SimpleNamespace(BPF=Mock(side_effect=RuntimeError(failure)))
+                    with patch.dict(sys.modules, {"bcc": bcc}), Path(command[3]).open("x", encoding="utf-8") as journal:
+                        self.assertFalse(trial(journal, 1, 250, 2000))
+                    return monitor
+
+                with (
+                    patch.object(preflight, "check", return_value={"errors": [], "python": sys.executable}),
+                    patch.object(runner.subprocess, "Popen", side_effect=launch) as popen,
+                    patch.object(runner.os, "killpg", create=True),
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()) as stderr,
+                ):
+                    self.assertEqual(runner.run(output, 1, 1), 1)
+
+                popen.assert_called_once()
+                self.assertEqual((output / "monitor.stderr.log").read_bytes(), diagnostic)
+                status = json.loads((output / "status.json").read_text())
+                self.assertEqual(status["status"], "inconclusive")
+                self.assertNotIn("ready_ns", status)
+                self.assertNotIn("workload", status)
+                self.assertEqual(status["trial_end"]["failure_stage"], "bcc-initialize")
+                self.assertIn(failure, status["reason"])
+                self.assertIn(failure, stderr.getvalue())
+                self.assertIn("monitor.stderr.log", stderr.getvalue())
 
     def test_incomplete_or_invalid_telemetry(self):
         cases = [

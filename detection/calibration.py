@@ -20,9 +20,14 @@ def read_config(path: Path) -> dict:
     return config
 
 
-def setting(path: Path, section: str, key: str, fallback: float | int, *, sample_ms: int | None = None) -> float | int:
+def setting(path: Path, section: str, key: str, fallback: float | int, *, sample_ms: int | None = None,
+            provenance: dict | None = None) -> float | int:
     config = read_config(path)
+    if provenance is not None:
+        provenance.clear()
     if section not in config:
+        if provenance is not None:
+            provenance.update(source="fallback")
         warnings.warn(f"{path}: no {section} calibration; using default {key}={fallback}", stacklevel=2)
         return fallback
     entry = config[section]
@@ -39,6 +44,13 @@ def setting(path: Path, section: str, key: str, fallback: float | int, *, sample
         raise ValueError(f"{path}: invalid {section}.{key}")
     if entry.get("provisional"):
         warnings.warn(f"{path}: using provisional {section} calibration ({key}={value})", stacklevel=2)
+    if provenance is not None:
+        provenance.update(source="provisional" if entry.get("provisional") else "configured")
+        if type(entry.get("provisional")) is bool:
+            provenance["provisional"] = entry["provisional"]
+        for name in ("method", "provenance", "sample_size"):
+            if name in entry:
+                provenance[name] = entry[name]
     return value
 
 

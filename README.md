@@ -1,4 +1,4 @@
-# Detection Validation Against Kernel Rootkit and C2 Beaconing Techniques
+# eBPF-Based Detection Validation Against Kernel Rootkit and C2 Beaconing Techniques
 
 **Domain:** Malware Analysis / Purple Teaming & Detection Engineering
 
@@ -80,7 +80,7 @@ Implementation is complete for all three modules. The beacon, listener, capture,
 - Archived observations show the process absent from enumeration while direct `/proc` access confirmed it was alive. Module self-hiding was observed as an absent inventory entry after a confirmed load. [Demo transcript](docs/evidence/full_demo_transcript.log)
 - The transcript’s module-load and process-fork events are backed by the same-run eBPF log. The baseline tools were auditd, chkrootkit, and rkhunter. [Matching eBPF log](ebpf/ground_truth_logs/ground_truth_run.log)
 - eBPF provides an independent observation path relative to the userspace-visible inventory. Its probes, maps and transport still depend on kernel integrity.
-- The lifecycle ledger reconciles observed generations against procfs and sysfs. Synthetic checks passed. Live attachment, benign calibration, and specimen validation remain pending on Ubuntu. [Lifecycle experiment](docs/lifecycle-cross-view.md)
+- The lifecycle ledger reconciles observed generations against procfs and sysfs. Portable checks passed. Live validation remains blocked by the tested Ubuntu VM's BCC compilation failure. Ubuntu 24.04 LTS with the 6.8 GA kernel is a proposed, untested alternative. [Lifecycle experiment](docs/lifecycle-cross-view.md)
 
 ### Shared Detection Architecture
 
@@ -100,26 +100,23 @@ Implementation is complete for all three modules. The beacon, listener, capture,
 - Process hiding was `PARTIAL`. Chkrootkit reported a hidden-process warning without identifying the observed PID. [Process hiding report](docs/reports/rootkit_process_hiding.docx)
 - Module self-hiding was `MISSED` in the archived run. The eBPF load event matched the transcript and the live inventory check showed the module absent. [Module self-hiding report](docs/reports/rootkit_module_hiding.docx)
 - HTTP beaconing was `DETECTED` from the packet timing. [HTTP beaconing report](docs/reports/http_beaconing.docx) · [Combined summary](docs/reports/summary.docx)
+- A closed lifecycle journal can be imported into a separate Word section with telemetry validity, calibration provenance, and any independently corroborated observations. [Import a lifecycle journal](docs/lifecycle-cross-view.md#import-a-closed-journal-into-the-word-reports)
 - These are experimental results scoped to the recorded lab conditions. Tracee 0.24.1 has separate out-of-box and tuned rows. Both are `NOT RUN` pending the author's Ubuntu trials. [Tracee protocol](docs/tracee-comparison.md)
 - Both hiding behaviors map to Rootkit under Stealth in current Enterprise ATT&CK, which split the former Defense Evasion tactic. HTTP beaconing maps to Web Protocols under Command and Control. [T1014](https://attack.mitre.org/techniques/T1014/) · [ATT&CK v19 changes](https://attack.mitre.org/resources/updates/updates-april-2026/) · [T1071.001](https://attack.mitre.org/techniques/T1071/001/)
 
 ## How to run on Ubuntu
 
-Follow the [Ubuntu VM setup](docs/ubuntu-setup.md). From the repository root, run the Python pipeline with a fresh output directory:
+Follow the [Ubuntu validation guide](docs/ubuntu-validation.md) for prerequisites, live readiness checks, and expected results. From the repository root, use a fresh directory for each command.
 
 ```sh
-sudo "$PWD/.venv/bin/python" run_pipeline.py runs/ubuntu --duration 180
+.venv/bin/python run_pipeline.py replay runs/replay --demo --no-pause
+sudo "$PWD/.venv/bin/python" run_pipeline.py preflight runs/preflight
+sudo "$PWD/.venv/bin/python" run_pipeline.py observe runs/defensive-observation
+sudo "$PWD/.venv/bin/python" run_pipeline.py network runs/benign-network
+.venv/bin/python run_pipeline.py report runs/network-report --from-run runs/benign-network
 ```
 
-This replays archived Module 1 evidence, captures fresh Module 2 loopback traffic, and writes detector output and Word reports under `runs/ubuntu/`. The `--replay` flag uses the archived Module 2 captures and runs without elevated capture permissions:
-
-```sh
-.venv/bin/python run_pipeline.py runs/replay --replay
-```
-
-Use the [Ubuntu test checklist](docs/ubuntu-test-checklist.md) to record the fresh VM results.
-
-For a narrated panel presentation, add `--demo`. The [demo script](docs/demo-script.md) has rehearsal and live commands and talking points for each pause.
+The unified CLI also provides `analyze` for external evidence and `calibrate` for labeled datasets. Live Tracee uses `observe --skip-bcc --tracee out-of-box` or `--tracee tuned` in separate runs. Each unified run records evidence and checksums in its manifest under the selected `runs/` directory. Curated archives stay in `docs/evidence/`, `docs/reports/`, and `ebpf/ground_truth_logs/`. Use `--demo` for interactive narration. The existing `run_pipeline.py OUTPUT --replay` command remains available.
 
 ---
 

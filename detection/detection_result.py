@@ -38,6 +38,19 @@ class DetectionStatus(str, Enum):
     MISSED = "missed"           # ground truth says it happened, tool stayed silent
     PARTIAL = "partial"         # tool flagged something related but not the real cause
     NOT_APPLICABLE = "n/a"      # tool doesn't cover this technique at all
+    INCONCLUSIVE = "inconclusive"
+
+
+class EvidenceOrigin(str, Enum):
+    ARCHIVED = "archived"
+    LIVE = "live"
+    EXTERNAL = "external"
+    SYNTHETIC = "synthetic"
+
+
+class ObservationStatus(str, Enum):
+    CANDIDATE = "candidate"
+    CONFIRMED = "confirmed"
 
 
 @dataclass
@@ -78,6 +91,8 @@ class DetectionResult:
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     notes: str = ""
     confidence: float = 1.0
+    evidence_origin: EvidenceOrigin | None = None
+    observation: ObservationStatus | None = None
 
     def to_dict(self) -> dict:
         d = {
@@ -92,6 +107,10 @@ class DetectionResult:
             "notes": self.notes,
             "confidence": self.confidence,
         }
+        if self.evidence_origin is not None:
+            d["evidence_origin"] = self.evidence_origin.value
+        if self.observation is not None:
+            d["observation"] = self.observation.value
         return d
 
     @classmethod
@@ -107,6 +126,8 @@ class DetectionResult:
             timestamp=datetime.fromisoformat(d["timestamp"]) if d.get("timestamp") else datetime.now(timezone.utc),
             notes=d.get("notes", ""),
             confidence=d.get("confidence", 1.0),
+            evidence_origin=EvidenceOrigin(d["evidence_origin"]) if d.get("evidence_origin") else None,
+            observation=ObservationStatus(d["observation"]) if d.get("observation") else None,
         )
 
 

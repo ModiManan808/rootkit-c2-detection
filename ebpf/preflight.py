@@ -9,18 +9,47 @@ from ebpf.lifecycle_monitor import HOOKS
 
 SYSTEM_PYTHON = "/usr/bin/python3"
 TRACEFS_ROOTS = (Path("/sys/kernel/tracing"), Path("/sys/kernel/debug/tracing"))
+DIAGNOSTIC_PACKAGES = (
+    "python3-bpfcc", "libbpfcc", "bpfcc-tools", "clang", "clang-[0-9]*",
+    "libclang1-[0-9]*", "libclang-cpp[0-9]*", "libllvm[0-9]*",
+)
+
+
+def package_versions(result):
+    """Record installed packages without making optional inventory a prerequisite."""
+    try:
+        query = subprocess.run(
+            ["/usr/bin/dpkg-query", "-W", r"-f=${binary:Package}\t${db:Status-Status}\t${Version}\n",
+             *DIAGNOSTIC_PACKAGES],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        result["package_query_note"] = f"Could not query installed packages: {exc}"
+        return
+    # dpkg-query can return partial results when a package pattern has no match.
+    versions = {}
+    for line in query.stdout.splitlines():
+        package, _, details = line.partition("\t")
+        state, _, version = details.partition("\t")
+        if package and state == "installed" and version:
+            versions[package] = version
+    result["installed_packages"] = versions
+    if query.returncode:
+        result["package_query_note"] = query.stderr.strip() or f"dpkg-query exited {query.returncode}"
 
 
 def check():
     system, kernel = platform.system(), platform.release()
     errors = []
-    result = {"system": system, "kernel": kernel, "python": SYSTEM_PYTHON, "errors": errors}
+    result = {"system": system, "kernel": kernel, "python": SYSTEM_PYTHON, "errors": errors,
+              "scope": "Prerequisites only. Monitor compilation and attachment require a live trial."}
     if system != "Linux":
         errors.append("Live lifecycle monitoring requires an Ubuntu VM.")
         return result
     try:
         release = platform.freedesktop_os_release()
         result["distribution"] = release.get("PRETTY_NAME")
+        result["distribution_version"] = release.get("VERSION_ID")
         if release.get("ID") != "ubuntu":
             errors.append("Live lifecycle monitoring requires Ubuntu.")
     except OSError as exc:
@@ -60,4 +89,5 @@ def check():
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         detail = getattr(exc, "stderr", None)
         errors.append(f"Cannot verify system Python with BCC: {detail or exc}")
+    package_versions(result)
     return result

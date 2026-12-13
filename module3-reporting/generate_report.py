@@ -1,6 +1,7 @@
 """Generate the Word gap reports from saved lab evidence."""
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -9,9 +10,12 @@ from docx import Document
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from detection.adapters.tracee_adapter import comparison_rows
+from detection.correlation.lifecycle_evidence import import_journal
 from detection.correlation.saved_evidence import beacon_finding, rootkit_findings
+from detection.detection_result import EvidenceOrigin, ObservationStatus
 
 EVIDENCE_DIR = Path("docs/evidence")
+INVALID_WORD_TEXT = re.compile(r"[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 METADATA = (
     (
         "rootkit_process_hiding",
@@ -46,13 +50,81 @@ METADATA = (
 )
 
 
+def safe_paragraph(document, value):
+    # External JSON may contain characters that Word's XML cannot encode.
+    document.add_paragraph(INVALID_WORD_TEXT.sub("\ufffd", value))
+
+
+def research_section(document, notes):
+    if notes:
+        document.add_heading("Defensive experiment evidence", level=1)
+        for line in notes:
+            safe_paragraph(document, line)
+
+
+def lifecycle_section(document, trial, kinds):
+    document.add_heading("Imported lifecycle observations", level=1)
+
+    def paragraph(value):
+        safe_paragraph(document, value)
+
+    paragraph(f"Declared evidence origin — {trial.origin.value.upper()}. This input is separate from the primary verdicts.")
+    paragraph(f"Lifecycle journal — {trial.path.as_posix()}")
+    if trial.journal_sha256:
+        paragraph(f"Journal SHA-256 — {trial.journal_sha256}")
+    if trial.telemetry_valid:
+        paragraph("Telemetry valid under the closed journal checks. Recorded perf loss and BPF failures were zero.")
+    else:
+        paragraph(f"Telemetry INCONCLUSIVE — {trial.telemetry_issue}")
+    if trial.header:
+        header = trial.header
+        calibration = header.get("module_calibration")
+        source = calibration.get("source") if isinstance(calibration, dict) else None
+        if source not in ("fallback", "explicit", "provisional", "configured"):
+            source = "unrecorded"
+        paragraph(f"Kernel — {header['kernel']}. Sampling interval — {header['sample_ms']} ms. "
+                  f"Effective module grace — {header['module_grace_ms']} ms. Calibration source — {source}.")
+        if source in ("provisional", "configured"):
+            for key, label in (("method", "Method"), ("provenance", "Provenance"), ("sample_size", "Calibration samples")):
+                value = calibration.get(key)
+                if isinstance(value, str) or type(value) is int:
+                    paragraph(f"{label} — {value}")
+            paragraph("The journal does not establish independent calibration performance.")
+    if trial.corroboration_path:
+        paragraph(f"Corroboration record — {trial.corroboration_path.as_posix()}")
+    if trial.independent_path:
+        paragraph(f"Independent evidence — {trial.independent_path.as_posix()}")
+    if trial.corroboration_issue:
+        paragraph(f"Corroboration unavailable — {trial.corroboration_issue}")
+    for kind in kinds:
+        title = "Process" if kind == "process" else "Module"
+        rows = trial.for_kind(kind)
+        if not rows:
+            paragraph(f"{title} observations — INCONCLUSIVE. No attributable candidate was recorded. "
+                      "This input does not establish a missed detection.")
+        for result in rows:
+            row = result.raw_output
+            target = (f"PID {row['pid']}, start generation {row['start_ns']} ns" if kind == "process"
+                      else f"{row['module']}, load generation {row['load_ns']} ns")
+            state = ("Confirmed by reviewed corroboration" if result.observation is ObservationStatus.CONFIRMED
+                     else "Suspicious candidate")
+            paragraph(f"{title} observation — {target} at {row['ts_ns']} ns. "
+                      f"{state}. Verdict {result.status.value.upper()}. {result.notes}")
+
+
 def generate(
     output_dir: Path, transcript: Path, ebpf_log: Path, beacon_log: Path, pcap: Path | None,
     tracee_out_of_box: Path | None = None, tracee_tuned: Path | None = None,
+    *, lifecycle_journal: Path | None = None, lifecycle_origin: EvidenceOrigin = EvidenceOrigin.EXTERNAL,
+    lifecycle_corroboration: Path | None = None,
+    beacon_cutoff: float | None = None, tracee_rows: dict | None = None, research_notes: dict | None = None,
 ) -> None:
     findings = rootkit_findings(transcript, ebpf_log)
-    findings.append(beacon_finding(beacon_log, pcap))
-    tracee = comparison_rows(tracee_out_of_box, tracee_tuned)
+    findings.append(beacon_finding(beacon_log, pcap, cutoff=beacon_cutoff))
+    tracee = tracee_rows if tracee_rows is not None else comparison_rows(tracee_out_of_box, tracee_tuned)
+    research_notes = research_notes or {}
+    lifecycle = (import_journal(lifecycle_journal, lifecycle_origin, lifecycle_corroboration)
+                 if lifecycle_journal is not None else None)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     outputs = [output_dir / f"{entry[0]}.docx" for entry in METADATA]
@@ -91,14 +163,18 @@ def generate(
         for line in row.notes.splitlines():
             report.add_paragraph(line)
         if row.technique_id == "T1014":
+            kind = "process" if path.stem == "rootkit_process_hiding" else "module"
             report.add_paragraph(
                 "eBPF provides an independent observation path relative to the userspace-visible process "
                 "and module inventories. Both observation paths depend on kernel integrity."
             )
             report.add_heading("Tracee comparison", level=1)
-            for mode, verdict, context in tracee["process" if path.stem == "rootkit_process_hiding" else "module"]:
+            for mode, verdict, context in tracee[kind]:
                 report.add_paragraph(f"{mode} — {verdict}")
-                report.add_paragraph(context)
+                safe_paragraph(report, context)
+            if lifecycle:
+                lifecycle_section(report, lifecycle, (kind,))
+        research_section(report, research_notes.get(path.stem))
         report.add_heading("Business impact", level=1)
         report.add_paragraph(impact)
         report.add_heading("Remediation", level=1)
@@ -123,7 +199,10 @@ def generate(
     for finding, rows in zip(findings[:2], tracee.values(), strict=True):
         for mode, status, context in rows:
             for cell, value in zip(comparison.add_row().cells, (finding.technique_name, mode, status, context), strict=True):
-                cell.text = value
+                cell.text = INVALID_WORD_TEXT.sub("\ufffd", value)
+    if lifecycle:
+        lifecycle_section(summary, lifecycle, ("process", "module"))
+    research_section(summary, research_notes.get("summary"))
     with summary_path.open("xb") as output:
         summary.save(output)
     print(f"Summary: {summary_path.as_posix()}")
@@ -137,15 +216,23 @@ def main() -> None:
     parser.add_argument("--beacon-pcap", type=Path, help="same-run packet capture to compare against the beacon log")
     parser.add_argument("--tracee-out-of-box", type=Path, help="Tracee out-of-box trial manifest")
     parser.add_argument("--tracee-tuned", type=Path, help="Tracee tuned trial manifest")
+    parser.add_argument("--lifecycle-journal", type=Path, help="closed lifecycle JSONL to include separately")
+    parser.add_argument("--lifecycle-origin", choices=[origin.value for origin in EvidenceOrigin],
+                        help="declared lifecycle origin (default: external)")
+    parser.add_argument("--lifecycle-corroboration", type=Path, help="independent lifecycle review JSON")
     parser.add_argument("--output-dir", type=Path, default=Path("docs/reports"))
     args = parser.parse_args()
+    if args.lifecycle_journal is None and (args.lifecycle_origin or args.lifecycle_corroboration):
+        parser.error("Lifecycle origin and corroboration require --lifecycle-journal")
     beacon_log = args.beacon_log or EVIDENCE_DIR / "beacon_pcap_checkins.csv"
     pcap = args.beacon_pcap
     if args.beacon_log is None and pcap is None:
         pcap = EVIDENCE_DIR / "beacon_pcap_run.pcap"
     try:
         generate(args.output_dir, args.transcript, args.ebpf_log, beacon_log, pcap,
-                 args.tracee_out_of_box, args.tracee_tuned)
+                 args.tracee_out_of_box, args.tracee_tuned, lifecycle_journal=args.lifecycle_journal,
+                 lifecycle_origin=EvidenceOrigin(args.lifecycle_origin or "external"),
+                 lifecycle_corroboration=args.lifecycle_corroboration)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"Report generation failed: {exc}\n")
 

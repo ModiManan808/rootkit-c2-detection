@@ -24,25 +24,33 @@ HOOKS = (
 )
 
 
-def load_grace_ms(path: Path, sample_ms: int) -> int:
-    return setting(path, "module", "grace_ms", 2000, sample_ms=sample_ms)
+def load_grace_ms(path: Path, sample_ms: int, provenance: dict | None = None) -> int:
+    return setting(path, "module", "grace_ms", 2000, sample_ms=sample_ms, provenance=provenance)
 
 
-def trial(journal, duration: int, sample_ms: int, grace_ms: int, measure_module: str | None = None) -> bool:
+def trial(journal, duration: int, sample_ms: int, grace_ms: int, measure_module: str | None = None,
+          *, calibration: dict | None = None) -> bool:
     def write(row):
         print(json.dumps(row, sort_keys=True), file=journal, flush=True)
 
-    write({
+    start = {
         "event": "trial_start", "kernel": platform.release(), "sample_ms": sample_ms,
         "module_grace_ms": grace_ms, "measure_module": measure_module,
-    })
+    }
+    if calibration is not None:
+        start["module_calibration"] = calibration
+    write(start)
     lost_events = 0
     failures = 0
     error = None
+    failure_stage = None
+    stage = "bcc-import"
     try:
         from bcc import BPF
 
+        stage = "bcc-initialize"
         bpf = BPF(src_file=str(Path(__file__).with_name("lifecycle.bpf.c")))
+        stage = "attach"
         modules = ModuleLedger(grace_ms * 1_000_000)
         timing = ModuleVisibilityTiming(measure_module) if measure_module else None
         processes = ProcessLedger()
@@ -78,6 +86,7 @@ def trial(journal, duration: int, sample_ms: int, grace_ms: int, measure_module:
         for hook, handler in HOOKS:
             bpf.attach_raw_tracepoint(tp=hook, fn_name=handler)
         write({"event": "trial_ready", "ts_ns": time.monotonic_ns()})
+        stage = "observe"
         deadline = time.monotonic_ns() + duration * NS_PER_SECOND
         next_sample = 0
         while time.monotonic_ns() < deadline:
@@ -111,12 +120,17 @@ def trial(journal, duration: int, sample_ms: int, grace_ms: int, measure_module:
         error = "interrupted before the trial completed"
     except Exception as exc:
         error = str(exc) or type(exc).__name__
+        failure_stage = stage
     valid = not (error or lost_events or failures)
-    write({
+    end = {
         "event": "trial_end",
+        "ts_ns": time.monotonic_ns(),
         "status": "telemetry-valid" if valid else "telemetry-invalid/inconclusive",
         "perf_lost": lost_events, "bpf_failures": failures, "error": error,
-    })
+    }
+    if failure_stage:
+        end["failure_stage"] = failure_stage
+    write(end)
     return valid
 
 
@@ -140,16 +154,18 @@ def main():
             "We'll check whether a process or module that is still expected to be present is missing from a listing.",
         )
     try:
+        calibration = {}
         if args.module_grace_ms is not None:
             grace_ms, context = args.module_grace_ms, "explicit setting"
+            calibration["source"] = "explicit"
         elif args.demo:
-            grace_ms, context = presentation.load_setting(load_grace_ms, args.calibration, args.sample_ms)
+            grace_ms, context = presentation.load_setting(load_grace_ms, args.calibration, args.sample_ms, calibration)
         else:
-            grace_ms = load_grace_ms(args.calibration, args.sample_ms)
+            grace_ms = load_grace_ms(args.calibration, args.sample_ms, calibration)
         if args.demo:
             print(f"Allowing {grace_ms} ms for module listings to catch up ({context}).", flush=True)
         with args.journal.open("x", encoding="utf-8", newline="\n") as journal:
-            valid = trial(journal, args.duration, args.sample_ms, grace_ms, args.measure_module)
+            valid = trial(journal, args.duration, args.sample_ms, grace_ms, args.measure_module, calibration=calibration)
         if not valid:
             if args.demo:
                 presentation.result("The monitoring data was incomplete. The saved log has the reason.", "INCONCLUSIVE")

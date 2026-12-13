@@ -11,7 +11,10 @@ EVIDENCE = Path("docs/evidence")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog=(
+        "Defensive subcommands: preflight, replay, observe, network, analyze, calibrate, report. "
+        "See docs/ubuntu-validation.md."
+    ))
     parser.add_argument("output_dir", type=Path, help="new directory for detector output and reports")
     parser.add_argument("--replay", action="store_true", help="analyze archived PCAP and CSV without capturing traffic")
     parser.add_argument("--duration", type=int, default=180, help="live beacon run time in seconds (default: 180)")
@@ -134,4 +137,10 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    from detection.experiment import COMMANDS
+
+    if len(sys.argv) > 1 and sys.argv[1] in COMMANDS:
+        from detection.experiment import main as defensive
+
+        raise SystemExit(defensive(sys.argv[1:]))
     main()

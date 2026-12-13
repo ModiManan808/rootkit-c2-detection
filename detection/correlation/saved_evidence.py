@@ -93,9 +93,9 @@ def rootkit_findings(transcript_path: Path, ground_truth_path: Path) -> list[Gap
     return findings
 
 
-def beacon_finding(ground_path: Path, capture_path: Path | None = None) -> GapAnalysisEntry:
-    ground = run(ground_path)
-    detected = run(capture_path) if capture_path else ground
+def beacon_finding(ground_path: Path, capture_path: Path | None = None, *, cutoff=None) -> GapAnalysisEntry:
+    ground = run(ground_path, cutoff=cutoff)
+    detected = run(capture_path, cutoff=cutoff) if capture_path else ground
     if not ground:
         raise ValueError(f"no beacon observations in {ground_path}")
     expected = {row.raw_output["source"]: row.raw_output["check_ins"] for row in ground}

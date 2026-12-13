@@ -1,5 +1,7 @@
 # Ubuntu VM setup
 
+Use the [Ubuntu validation guide](ubuntu-validation.md) for the unified defensive workflow. This page documents the legacy lab commands.
+
 Fresh Ubuntu VM verification is pending and will be performed by the author. The archived Module 2 results were captured on Windows loopback.
 
 Use an isolated Ubuntu VM with Python 3.10 or later. The agent and listener use only `127.0.0.1:8765`. After installing dependencies, the tests and captures can run offline.

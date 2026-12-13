@@ -1,5 +1,7 @@
 # Tracee 0.24.1 comparison
 
+The unified CLI can collect fixed benign workloads in both modes. The resulting manifests record benign observation status and are kept separate from specimen attribution. Follow the [Ubuntu validation guide](ubuntu-validation.md#validate-tracee-separately).
+
 Live Tracee trials are pending on the author's isolated Ubuntu VM. Before the offline session, obtain the **0.24.1** release archive for the VM's architecture and its matching checksum file. Check the archive with `sha256sum -c` using that checksum file, then extract it into a lab-local directory. Put the supplied executable on the VM's PATH as `tracee` or set `TRACEE` to its absolute path. [Release assets](https://github.com/aquasecurity/tracee/releases/expanded_assets/v0.24.1) · [Prerequisites](https://aquasecurity.github.io/tracee/v0.24/docs/install/prerequisites/)
 
 ## Separate capture windows
