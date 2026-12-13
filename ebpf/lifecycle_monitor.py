@@ -128,15 +128,45 @@ def main():
     parser.add_argument("--module-grace-ms", type=int, help="override calibrated or default grace")
     parser.add_argument("--calibration", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--measure-module", help="record stable visibility and absence timing for a benign module")
+    parser.add_argument("--demo", action="store_true", help="narrate the monitor's observations and trial outcome")
     args = parser.parse_args()
     if min(args.duration, args.sample_ms) <= 0 or (args.module_grace_ms is not None and args.module_grace_ms <= 0):
         parser.error("timing options must be positive")
+    if args.demo:
+        from demo import presentation
+
+        presentation.phase(
+            "Comparing kernel events with the normal system listings",
+            "We'll check whether a process or module that is still expected to be present is missing from a listing.",
+        )
     try:
-        grace_ms = args.module_grace_ms if args.module_grace_ms is not None else load_grace_ms(args.calibration, args.sample_ms)
+        if args.module_grace_ms is not None:
+            grace_ms, context = args.module_grace_ms, "explicit setting"
+        elif args.demo:
+            grace_ms, context = presentation.load_setting(load_grace_ms, args.calibration, args.sample_ms)
+        else:
+            grace_ms = load_grace_ms(args.calibration, args.sample_ms)
+        if args.demo:
+            print(f"Allowing {grace_ms} ms for module listings to catch up ({context}).", flush=True)
         with args.journal.open("x", encoding="utf-8", newline="\n") as journal:
-            if not trial(journal, args.duration, args.sample_ms, grace_ms, args.measure_module):
-                parser.exit(1, f"Telemetry invalid or inconclusive. See {args.journal}\n")
+            valid = trial(journal, args.duration, args.sample_ms, grace_ms, args.measure_module)
+        if not valid:
+            if args.demo:
+                presentation.result("The monitoring data was incomplete. The saved log has the reason.", "INCONCLUSIVE")
+                parser.exit(1)
+            parser.exit(1, f"Telemetry invalid or inconclusive. See {args.journal}\n")
+        if args.demo:
+            from collections import Counter
+
+            with args.journal.open(encoding="utf-8") as journal:
+                counts = Counter(json.loads(line)["event"] for line in journal)
+            modules = counts["hidden_module_candidate"]
+            processes = counts["hidden_process_candidate"]
+            presentation.result(f"Found {modules} possible module discrepancies and {processes} possible process discrepancies.")
+            return
     except (OSError, ValueError) as exc:
+        if args.demo:
+            presentation.result("The monitor could not finish its review.", "INCONCLUSIVE")
         parser.exit(1, f"Cannot start lifecycle trial: {exc}\n")
     print(f"Telemetry valid. Review observations in {args.journal}")
 

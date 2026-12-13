@@ -119,6 +119,8 @@ This replays archived Module 1 evidence, captures fresh Module 2 loopback traffi
 
 Use the [Ubuntu test checklist](docs/ubuntu-test-checklist.md) to record the fresh VM results.
 
+For a narrated panel presentation, add `--demo`. The [demo script](docs/demo-script.md) has rehearsal and live commands and talking points for each pause.
+
 ---
 
 ## Evaluation Plan

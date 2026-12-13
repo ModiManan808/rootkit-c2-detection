@@ -113,28 +113,43 @@ def run(log_path: str | Path, *, cutoff: float | None = None) -> list[DetectionR
     return results
 
 
+def print_results(path, cutoff, results, *, stream=None):
+    print(f"Evidence: {path.as_posix()}", file=stream)
+    print(f"Relative standard deviation cutoff: {cutoff:.2%}", file=stream)
+    if not results:
+        print("[MISSED] No check-ins", file=stream)
+    for result in results:
+        stats = result.raw_output
+        print(f"[{result.status.value.upper()}] {stats['source']} - {result.notes}", file=stream)
+        print(f"  Check-ins: {stats['check_ins']}, intervals: {stats['intervals']}", file=stream)
+        if stats["relative_stdev"] is not None:
+            print(f"  Mean gap: {stats['mean_seconds']:.2f} s", file=stream)
+            print(f"  Relative standard deviation: {stats['relative_stdev']:.2%}", file=stream)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log_path", type=Path)
     parser.add_argument("--calibration", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("--demo", action="store_true", help="explain the timing results in plain language")
     args = parser.parse_args()
     try:
-        cutoff = load_cutoff(args.calibration)
+        if args.demo:
+            from demo.presentation import load_setting, phase, timing_results
+
+            phase("Checking request timing", "Repeated requests at similar intervals can stand out from irregular traffic.")
+            cutoff, context = load_setting(load_cutoff, args.calibration)
+            print(f"Timing cutoff: {cutoff:.2%} ({context}).", flush=True)
+        else:
+            cutoff = load_cutoff(args.calibration)
         results = run(args.log_path, cutoff=cutoff)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(1, f"Could not read check-in evidence: {exc}\n")
 
-    print(f"Evidence: {args.log_path.as_posix()}")
-    print(f"Relative standard deviation cutoff: {cutoff:.2%}")
-    if not results:
-        print("[MISSED] No check-ins")
-    for result in results:
-        stats = result.raw_output
-        print(f"[{result.status.value.upper()}] {stats['source']} - {result.notes}")
-        print(f"  Check-ins: {stats['check_ins']}, intervals: {stats['intervals']}")
-        if stats["relative_stdev"] is not None:
-            print(f"  Mean gap: {stats['mean_seconds']:.2f} s")
-            print(f"  Relative standard deviation: {stats['relative_stdev']:.2%}")
+    if args.demo:
+        timing_results(results, cutoff, "Supplied recording")
+    else:
+        print_results(args.log_path, cutoff, results)
 
 
 if __name__ == "__main__":
