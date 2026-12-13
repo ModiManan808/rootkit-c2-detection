@@ -2,6 +2,36 @@
 
 The eBPF sensor observes lifecycle events independently of the userspace-visible `ps`, `lsmod`, procfs and sysfs inventories. Both views depend on kernel integrity. A sufficiently privileged kernel compromise can affect either. The archived logs keep their original labels for reproducibility.
 
+## Managed benign process trial on Ubuntu
+
+Run these commands from the project root on the isolated Ubuntu VM with its initial PID namespace and corresponding procfs mount. This workflow starts the existing monitor and one short-lived Python process. Live attachment and signal delivery are pending verification on the VM.
+
+```sh
+sudo apt install python3-bpfcc "linux-headers-$(uname -r)"
+uname -r
+dpkg-query -W python3-bpfcc
+sudo /usr/bin/python3 -m ebpf.run_lifecycle runs/lifecycle-preflight --preflight-only
+cat runs/lifecycle-preflight/preflight.json
+sudo /usr/bin/python3 -m ebpf.run_lifecycle runs/lifecycle-benign --duration 10 --ready-timeout 30
+cat runs/lifecycle-benign/status.json
+tail -n 1 runs/lifecycle-benign/trial.jsonl
+```
+
+Use a fresh output directory for each invocation. Expect `preflight-passed` from the first invocation. This means the installed userspace prerequisites, matching kernel headers, and required tracefs entries were accessible. BCC must still compile and attach successfully for the monitor to write `trial_ready`.
+
+For the second invocation, expect exit code 0 and `telemetry-valid` only if the monitor stayed up for the requested observation window, recorded the child's fork, exec and exit with the same PID and start generation, and finished with both loss counters at zero. The raw evidence is `trial.jsonl`, with diagnostics in `monitor.stdout.log` and `monitor.stderr.log`. A failed prerequisite produces `not-run`. An early exit, timeout, invalid journal, or incomplete activity produces `inconclusive` with a nonzero exit code. Read the saved status and logs for the cause. A valid benign run establishes that the workload was observed in that session.
+
+Check interruption with a fresh path. Wait until `trial_ready` appears in the journal from another terminal, then press Ctrl+C before the observation ends.
+
+```sh
+sudo /usr/bin/python3 -m ebpf.run_lifecycle runs/lifecycle-interrupt --duration 30 --ready-timeout 30
+echo $?
+cat runs/lifecycle-interrupt/status.json
+ps -eo pid,args | grep '[l]ifecycle_monitor.py.*lifecycle-interrupt'
+```
+
+Expect exit code 130, `inconclusive` in the saved status, and no matching monitor process.
+
 ## Ubuntu prerequisites and journal
 
 Live attachment, benign calibration and specimen trials are pending on the author's isolated Ubuntu VM. Use the VM's system Python with its BCC bindings and matching kernel headers. Record the exact kernel release and BCC package version alongside the journal.

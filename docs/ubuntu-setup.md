@@ -13,6 +13,8 @@ python -m pip install -r requirements.txt
 python -m unittest discover -s tests -v
 ```
 
+To check eBPF prerequisites and run a managed benign process trial, follow the [lifecycle monitor instructions](lifecycle-cross-view.md#managed-benign-process-trial-on-ubuntu). The archived replay below can run independently of the live monitor.
+
 From the repository root, use new output directories for each run. The capture command starts and stops the listener, writes the listener CSV, and uses Scapy to capture the actual packets on the loopback interface. Run it with elevated capture permissions. The detector can read both results without elevated permissions.
 
 ```sh
