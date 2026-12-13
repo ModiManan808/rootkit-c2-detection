@@ -1,0 +1,309 @@
+"""Walk through the Module 2 experiment using only the archived captures."""
+
+import argparse
+import csv
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from demo import presentation
+from detection import experiment
+from detection.beacon_detector import MIN_INTERVALS, load_cutoff, pcap_check_ins, read_csv, run as timing_detector
+from detection.calibration import DEFAULT_CONFIG, read_config
+from detection.correlation.network_controls import trial_result
+from detection.detection_result import EvidenceOrigin
+from detection.run_manifest import fingerprint, write_json
+
+ARCHIVE = ROOT / "docs/evidence"
+SAMPLES = {"beacon": "beacon_pcap", "benign": "benign_http"}
+NAMES = {"suricata": "Suricata", "zeek": "Zeek", "beacon_detector": "Timing comparator"}
+TIMEOUT = 60
+
+
+def archive_paths(label):
+    base = SAMPLES[label]
+    return ARCHIVE / f"{base}_run.pcap", ARCHIVE / f"{base}_checkins.csv"
+
+
+def preflight(tool, output, args):
+    binary = shutil.which(tool)
+    info = {"version": None, "binary": None, "profile_hashes": {}, "reason": None}
+    if binary is None:
+        info["reason"] = f"{NAMES[tool]} is unavailable on PATH."
+        return info
+    try:
+        binary = Path(binary).resolve()
+        flag = "-V" if tool == "suricata" else "--version"
+        proc = subprocess.run([str(binary), flag], cwd=output, capture_output=True, timeout=10)
+        version = (proc.stdout + proc.stderr).decode("utf-8", errors="replace").strip()
+        if proc.returncode or not version:
+            raise ValueError(f"version check failed (exit {proc.returncode})")
+        info.update(version=version, binary=str(binary))
+        profiles = output / "profiles"
+        profiles.mkdir(exist_ok=True)
+        if tool == "suricata":
+            config = Path(shutil.copyfile(args.suricata_config, profiles / "suricata.yaml"))
+            rules = Path(shutil.copyfile(args.suricata_rules, profiles / "rules.rules"))
+            info.update(configuration=config, rules=rules)
+            info["profile_hashes"] = {"configuration_sha256": fingerprint(config), "rules_sha256": fingerprint(rules)}
+        else:
+            config = profiles / "zeek-profile.txt"
+            binary_hash = fingerprint(binary)
+            config.write_text(f"{version}\nBinary SHA-256 {binary_hash}\n"
+                              "Packaged standalone scripts; zeek -r capture.pcap LogAscii::use_json=T\n",
+                              encoding="utf-8")
+            info["configuration"] = config
+            info["profile_hashes"] = {"binary_sha256": binary_hash}
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        info["reason"] = str(exc)
+    return info
+
+
+def reviewed_scope(tool, info, review):
+    entry = review.get(tool)
+    fallback = {"capability": "unknown", "signals": {}}
+    if not info["reason"] and isinstance(entry, dict) and entry.get("version") == info["version"] and all(
+        entry.get(key) == value for key, value in info["profile_hashes"].items()
+    ):
+        return {key: entry.get(key) for key in ("capability", "signals", "coverage_note")}
+    reason = ("Review does not match this executable version or profile hashes." if entry
+              else "No reviewed detection profile supplied. Alert coverage is unverified.")
+    return dict(fallback, coverage_note=reason)
+
+
+def capture_trial(output, tool, label, info, review):
+    directory = output / "tool-runs" / f"{tool}-{label}"
+    directory.mkdir(parents=True)
+    pcap, listener = archive_paths(label)
+    files = {}
+    trial = dict(schema=1, tool=tool, label=label, origin="archived", version=info["version"],
+                 collection="not-run", exit_code=None, reason=info["reason"], files=files,
+                 **reviewed_scope(tool, info, review))
+
+    def register(role, path):
+        files[role] = {"file": path.name, "sha256": fingerprint(path)}
+
+    try:
+        if not pcap.is_file():
+            trial["reason"] = f"Archived capture is missing: {pcap.name}"
+        else:
+            evidence = Path(shutil.copyfile(pcap, directory / "capture.pcap"))
+            register("capture", evidence)
+        if listener.is_file():
+            listener_copy = Path(shutil.copyfile(listener, directory / "checkins.csv"))
+            register("listener", listener_copy)
+        if trial["reason"]:
+            return directory / "trial.json"
+
+        config = Path(shutil.copyfile(info["configuration"], directory / info["configuration"].name))
+        register("configuration", config)
+        if tool == "suricata":
+            rules = Path(shutil.copyfile(info["rules"], directory / "rules.rules"))
+            register("rules", rules)
+            command = [info["binary"], "-c", config.name, "-S", rules.name, "-r", "capture.pcap",
+                       "-l", str(directory), "--set", "pcap-file.delete-when-done=false"]
+            logs = {"eve": "eve.json"}
+        else:
+            command = [info["binary"], "-r", "capture.pcap", "LogAscii::use_json=T"]
+            logs = {"conn": "conn.log", "http": "http.log", "notice": "notice.log"}
+        trial.update(collection="incomplete", command=command)
+        diagnostics = directory / "engine.log"
+        try:
+            with diagnostics.open("xb") as log:
+                completed = subprocess.run(command, cwd=directory, stdin=subprocess.DEVNULL, stdout=log,
+                                           stderr=subprocess.STDOUT, timeout=TIMEOUT)
+                trial["exit_code"] = completed.returncode
+                if completed.returncode != 0:
+                    trial["reason"] = f"{NAMES[tool]} exited {completed.returncode}. See engine.log."
+                elif not listener.is_file():
+                    trial["reason"] = "The matched archived listener CSV is missing."
+                else:
+                    trial["collection"] = "complete"
+                    notice = directory / "notice.log"
+                    if tool == "zeek" and not notice.exists():
+                        notice.touch(exist_ok=False)
+                        log.write(b"Zeek exited successfully without producing a notice.log.\n")
+        finally:
+            for role, name in {**logs, "diagnostics": diagnostics.name}.items():
+                file = directory / name
+                if file.is_file():
+                    register(role, file)
+    except (OSError, subprocess.SubprocessError) as exc:
+        trial.update(collection="incomplete", reason=str(exc))
+    except KeyboardInterrupt:
+        trial.update(collection="incomplete", reason="Offline replay interrupted.")
+        raise
+    finally:
+        write_json(directory / "trial.json", trial)
+    return directory / "trial.json"
+
+
+def show_trial(tool, manifest):
+    result, _ = trial_result(tool, manifest, EvidenceOrigin.ARCHIVED)
+    facts = result.raw_output
+    presentation.result(result.notes, status_label(result.status.value))
+    if facts["expected_http"] is not None:
+        print(f"HTTP visibility: {facts['visible_http']}/{facts['expected_http']} captured requests; "
+              f"{facts['visible_flows']} matching flows.")
+    if facts["collection_valid"]:
+        print(f"Security records: {facts['raw_alerts']} logged; {len(facts['attributed'])} attributed.")
+        if facts["logged_signals"]:
+            print("Logged IDs: " + ", ".join(f"{key} ({count})" for key, count in sorted(facts["logged_signals"].items())))
+        if facts["attributed"]:
+            record = facts["attributed"][0]
+            print(f"First attributed signal: {record['id']} ({record['class']}), {record['line']}.")
+    if facts["control"]:
+        print(f"Benign control: {facts['control']}.")
+    print(f"Trial record: {manifest}")
+
+
+def status_label(status):
+    return "NOT APPLICABLE" if status == "n/a" else status.upper()
+
+
+def show_timing(label, cutoff):
+    capture, _ = archive_paths(label)
+    try:
+        rows = timing_detector(capture, cutoff=cutoff)
+    except (OSError, ValueError) as exc:
+        presentation.result(str(exc), "INCONCLUSIVE")
+        return
+    if not rows or any(row.raw_output["intervals"] < MIN_INTERVALS or row.raw_output["relative_stdev"] is None
+                       for row in rows):
+        presentation.result(f"Insufficient timing evidence in the {label} capture.", "INCONCLUSIVE")
+        return
+    presentation.timing_results(rows, cutoff, f"{label.title()} PCAP")
+    if label == "benign":
+        statuses = {row.status.value for row in rows}
+        outcome = {"detected": "false positive", "missed": "expected negative"}
+        print("Timing control: " + (outcome[next(iter(statuses))] if len(statuses) == 1 else "mixed verdicts") + ".")
+
+
+def show_matrix(rows):
+    values = []
+    for row in rows:
+        facts = row["raw_output"]
+        expected = facts.get("expected_http")
+        visible = f"{facts.get('visible_http', 0)}/{expected}" if expected is not None else "—"
+        alerts = f"{len(facts['attributed'])}/{facts['raw_alerts']}" if "attributed" in facts and facts["collection_valid"] else "—"
+        values.append((NAMES[row["source"]], facts["label"], visible, alerts,
+                       status_label(row["status"]), facts.get("control") or "—"))
+    headings = ("Control", "Sample", "HTTP seen", "Alerts matched/total", "Verdict", "Benign outcome")
+    widths = [max(map(len, column)) for column in zip(headings, *values)]
+    for row in (headings, tuple("-" * width for width in widths), *values):
+        print(" | ".join(value.ljust(width) for value, width in zip(row, widths)))
+
+
+def run(args):
+    output = args.output.resolve()
+    if any(output.is_relative_to(path) for path in (ARCHIVE, ROOT / "docs/reports", ROOT / "ebpf/ground_truth_logs")):
+        raise ValueError("Choose an output outside the curated evidence and reports.")
+    review = read_config(args.review) if args.review else {}
+    if args.review and not args.review.is_file():
+        raise ValueError(f"Review file is unavailable: {args.review}")
+    output.mkdir(parents=True)
+    calibration = output / "calibration.json"
+    write_json(calibration, read_config(DEFAULT_CONFIG))
+    tools = {tool: preflight(tool, output, args) for tool in ("suricata", "zeek")}
+    for tool, info in tools.items():
+        message = info["reason"] or info["version"]
+        presentation.result(f"{NAMES[tool]} preflight — {message}", "NOT RUN" if info["reason"] else None)
+        if not info["reason"]:
+            print("  " + ", ".join(f"{key}={value}" for key, value in info["profile_hashes"].items()))
+
+    def stage(number, title, explanation):
+        if number > 1 and not args.no_pause:
+            presentation.pause(f"continue to step {number}")
+        presentation.phase(f"STEP {number} of 10 — {title}", explanation)
+
+    stage(1, "The research question",
+          "A C2 beacon checks in with a command server for instructions. We evaluate how existing controls classify the saved lab traffic.")
+    stage(2, "The saved laboratory evidence",
+          "The two saved samples give the tools the same input on each replay. The benign control uses irregular timing.")
+    for label in SAMPLES:
+        pcap, listener = archive_paths(label)
+        for path in (pcap, listener):
+            print(f"{label.title()} — {path.name}: {'available' if path.is_file() else 'missing'}")
+    stage(3, "What the two records tell us",
+          "The listener CSV counts accepted requests. The packet capture records the requests that crossed the loopback interface.")
+    for label in SAMPLES:
+        pcap, listener = archive_paths(label)
+        try:
+            accepted = sum(map(len, read_csv(listener).values()))
+            captured = sum(1 for _ in pcap_check_ins(pcap))
+            presentation.result(f"{label.title()}: listener {accepted}, packet capture {captured}.",
+                                "INCONCLUSIVE" if accepted != captured or not captured else None)
+        except (OSError, ValueError, csv.Error) as exc:
+            presentation.result(f"{label.title()}: {exc}", "INCONCLUSIVE")
+
+    manifests = []
+    for number, tool, explanation in (
+        (4, "suricata", "The IDS reads the saved beacon packets and emits HTTP, flow and alert records under its existing rules."),
+        (5, "zeek", "Zeek records connections and HTTP transactions and can emit security notices under its loaded policy."),
+    ):
+        stage(number, f"{NAMES[tool]} offline replay", explanation)
+        path = capture_trial(output, tool, "beacon", tools[tool], review)
+        manifests.append((tool, path))
+        show_trial(tool, path)
+    stage(6, "The lab timing comparator",
+          "The existing timing rule measures variation between requests and supplies a separate research result.")
+    cutoff, context = presentation.load_setting(load_cutoff, calibration)
+    print(f"Applied timing cutoff: {cutoff:.2%} ({context}).")
+    show_timing("beacon", cutoff)
+    stage(7, "The irregular benign control",
+          "We use the same tool profiles on a known benign capture. An attributed beacon classification here is a false positive.")
+    for tool, info in tools.items():
+        print(NAMES[tool])
+        path = capture_trial(output, tool, "benign", info, review)
+        manifests.append((tool, path))
+        show_trial(tool, path)
+    show_timing("benign", cutoff)
+    stage(8, "Detection-validation matrix",
+          "HTTP visibility and attributed security alerts are reported separately. Each tool is scored against the same saved cases.")
+    analysis = output / "analysis"
+    import_args = ["analyze", str(analysis), "--origin", "archived", "--calibration", str(calibration)]
+    for tool, path in manifests:
+        import_args.extend((f"--{tool}-trial", str(path)))
+    if experiment.main(import_args) == 130:
+        raise KeyboardInterrupt
+    matrix = analysis / "network-controls/comparison.json"
+    if matrix.is_file():
+        show_matrix(json.loads(matrix.read_text(encoding="utf-8")))
+    else:
+        presentation.result("The pipeline could not build the comparison matrix.", "INCONCLUSIVE")
+    stage(9, "Detection gaps and limits",
+          "These short loopback samples share one HTTP request format. Review the profile scope, capture visibility and attribution before interpreting alert silence.")
+    print("INCONCLUSIVE means the evidence or capability was insufficient. NOT RUN means no trial executed. "
+          "NOT APPLICABLE covers an out-of-scope profile or an expected benign negative.")
+    stage(10, "Generate the Word reports",
+          "The report generator preserves the historical timing verdict and adds this run's comparison to the HTTP report and summary.")
+    code = experiment.main(["report", str(output / "report"), "--from-run", str(analysis)])
+    if code == 0:
+        presentation.result(f"Word reports saved to {output / 'report/reports'}.")
+    return code or (0 if matrix.is_file() else 1)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path, help="new demo evidence directory")
+    parser.add_argument("--no-pause", action="store_true")
+    parser.add_argument("--suricata-config", type=Path, default=Path("/etc/suricata/suricata.yaml"))
+    parser.add_argument("--suricata-rules", type=Path, default=Path("/var/lib/suricata/rules/suricata.rules"))
+    parser.add_argument("--review", type=Path, help="optional reviewed tool profiles and signal IDs")
+    try:
+        return run(parser.parse_args(argv))
+    except KeyboardInterrupt:
+        print("Demonstration interrupted. Evidence already written remains in the output directory.", file=sys.stderr)
+        return 130
+    except (OSError, ValueError) as exc:
+        print(f"Demonstration could not finish: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

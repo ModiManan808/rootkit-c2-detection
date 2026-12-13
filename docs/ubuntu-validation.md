@@ -52,6 +52,8 @@ In each run, review `tracee/<mode>/trial.json`, the JSONL events, diagnostic log
 
 ## Import evidence and record calibration
 
+For Module 2 security-control comparisons, use the [offline Suricata and Zeek procedure](module2-control-validation.md) before importing the saved tool logs.
+
 The following is an offline example using the curated benign network archive and a saved tool log. Choose `--origin synthetic` for fixtures. Optional flags accept a closed `--lifecycle-journal`, `--lifecycle-origin`, `--lifecycle-corroboration`, `--tracee-out-of-box`, `--tracee-tuned`, `--chkrootkit-log`, and `--rkhunter-log`. Tracee comparison inputs must be externally collected specimen manifests and their sibling JSONL files. [Lifecycle import](lifecycle-cross-view.md#import-a-closed-journal-into-the-word-reports) · [Tracee import format](tracee-comparison.md#import-evidence-into-word-reports)
 
 ```sh

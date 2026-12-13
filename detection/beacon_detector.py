@@ -31,13 +31,13 @@ def read_csv(log_path: Path):
     return arrivals
 
 
-def read_pcap(log_path: Path):
+def pcap_check_ins(log_path: Path):
+    """Yield captured lab HTTP requests before computing any timing statistics."""
     try:
         from scapy.all import IP, TCP, PcapReader, Scapy_Exception
     except ImportError as exc:
         raise ValueError("install Scapy to read packet captures") from exc
 
-    arrivals = defaultdict(list)
     seen = set()
     try:
         with log_path.open("rb") as capture, PcapReader(capture) as packets:
@@ -53,9 +53,15 @@ def read_pcap(log_path: Path):
                 request = (ip.src, tcp.sport, tcp.seq)
                 if request not in seen:
                     seen.add(request)
-                    arrivals[ip.src].append(datetime.fromtimestamp(float(packet.time), timezone.utc))
+                    yield (ip.src, tcp.sport, ip.dst, tcp.dport), float(packet.time)
     except Scapy_Exception as exc:
         raise ValueError(f"invalid packet capture: {exc}") from exc
+
+
+def read_pcap(log_path: Path):
+    arrivals = defaultdict(list)
+    for (source, _, _, _), timestamp in pcap_check_ins(log_path):
+        arrivals[source].append(datetime.fromtimestamp(timestamp, timezone.utc))
     return arrivals
 
 

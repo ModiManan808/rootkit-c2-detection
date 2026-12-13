@@ -13,7 +13,7 @@ Organizations invest heavily in detection tools (EDR, SIEM, host-based monitorin
 - Implement a real Linux kernel-level rootkit that hides a process and a kernel module via syscall hooking.
 - Implement a C2 beaconing simulator that mimics real covert, periodic outbound communication.
 - Observe kernel lifecycle events through an eBPF cross-view sensor and record HTTP check-ins with a loopback packet capture.
-- Build a baseline detection layer (auditd, chkrootkit/rkhunter, custom eBPF alerting, basic traffic analysis) representing "what a typical monitoring setup would catch."
+- Evaluate existing security controls against the lab observations. Module 1 uses auditd, chkrootkit, and rkhunter. Module 2 uses Suricata and Zeek, with the lab timing rule retained as a research comparator.
 - Compare the lab observations against what the detection layer flags.
 - Auto-generate a structured gap-analysis report per technique.
 
@@ -90,6 +90,7 @@ Implementation is complete for all three modules. The beacon, listener, capture,
 
 ### ✅ Module 2 — C2 Beaconing (loopback and PCAP verified on Windows)
 
+- Module 2 evaluates existing controls against known lab HTTP behavior. Suricata EVE and Zeek logs supply external visibility and security evidence. The existing timing detector is an additional research comparator. Real Ubuntu tool runs are pending. Run `python demo/run_module2_demo.py runs/mentor-module2` for the interactive offline walkthrough. [Ubuntu demo setup](docs/module2-mentor-demo.md) · [Offline validation](docs/module2-control-validation.md)
 - The agent sends a fixed JSON check-in to `127.0.0.1:8765` with 5–15 seconds of jitter between requests. The listener records the UTC timestamp and peer address in a CSV.
 - The detector reports `DETECTED` for a source with at least 10 inter-arrival intervals and relative standard deviation at or below the configured cutoff. It warns and falls back to 40% without a fit. Regular benign traffic can still trigger it. [Calibration methodology](docs/calibration-methodology.md)
 - A 15½-minute Windows loopback run recorded 98 check-ins. The detector reported `DETECTED` with a 9.59-second mean gap and 30.86% relative standard deviation. [Raw check-ins](docs/evidence/beacon_checkins.csv) · [Detector output](docs/evidence/beacon_detector_run.log)
@@ -100,6 +101,7 @@ Implementation is complete for all three modules. The beacon, listener, capture,
 - Process hiding was `PARTIAL`. Chkrootkit reported a hidden-process warning without identifying the observed PID. [Process hiding report](docs/reports/rootkit_process_hiding.docx)
 - Module self-hiding was `MISSED` in the archived run. The eBPF load event matched the transcript and the live inventory check showed the module absent. [Module self-hiding report](docs/reports/rootkit_module_hiding.docx)
 - HTTP beaconing was `DETECTED` from the packet timing. [HTTP beaconing report](docs/reports/http_beaconing.docx) · [Combined summary](docs/reports/summary.docx)
+- Import offline Suricata and Zeek trial manifests with `analyze --suricata-trial` and `--zeek-trial`. Report generation adds a Module 2 table for visibility, attributed alerts, coverage gaps, and benign outcomes alongside the historical verdict. RITA is deferred pending eligible evidence. [Import and interpretation](docs/module2-control-validation.md#2-record-scope-and-import-the-tool-output)
 - A closed lifecycle journal can be imported into a separate Word section with telemetry validity, calibration provenance, and any independently corroborated observations. [Import a lifecycle journal](docs/lifecycle-cross-view.md#import-a-closed-journal-into-the-word-reports)
 - These are experimental results scoped to the recorded lab conditions. Tracee 0.24.1 has separate out-of-box and tuned rows. Both are `NOT RUN` pending the author's Ubuntu trials. [Tracee protocol](docs/tracee-comparison.md)
 - Both hiding behaviors map to Rootkit under Stealth in current Enterprise ATT&CK, which split the former Defense Evasion tactic. HTTP beaconing maps to Web Protocols under Command and Control. [T1014](https://attack.mitre.org/techniques/T1014/) · [ATT&CK v19 changes](https://attack.mitre.org/resources/updates/updates-april-2026/) · [T1071.001](https://attack.mitre.org/techniques/T1071/001/)

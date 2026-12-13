@@ -39,6 +39,7 @@ class DetectionStatus(str, Enum):
     PARTIAL = "partial"         # tool flagged something related but not the real cause
     NOT_APPLICABLE = "n/a"      # tool doesn't cover this technique at all
     INCONCLUSIVE = "inconclusive"
+    NOT_RUN = "not run"
 
 
 class EvidenceOrigin(str, Enum):

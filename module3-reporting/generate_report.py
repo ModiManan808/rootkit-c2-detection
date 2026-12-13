@@ -62,6 +62,56 @@ def research_section(document, notes):
             safe_paragraph(document, line)
 
 
+def network_control_section(document, findings):
+    document.add_heading("Module 2 security-control comparison", level=1)
+    document.add_paragraph(
+        "Each row evaluates one tool profile and capture. Visibility records HTTP parsing. "
+        "Detection requires an attributed security signal. The lab timing rule is an additional research comparator."
+    )
+    table = document.add_table(rows=1, cols=5)
+    table.style = "Light Shading Accent 1"
+    for cell, value in zip(table.rows[0].cells, ("Tool and capture", "HTTP visibility", "Security signal", "Verdict", "Benign control"), strict=True):
+        cell.text = value
+    names = {"suricata": "Suricata", "zeek": "Zeek", "beacon_detector": "Lab timing comparator"}
+    for result in findings:
+        facts = result["raw_output"]
+        name = names[result["source"]]
+        version = f" {facts['version']}" if facts.get("version") else ""
+        digest = facts.get("capture_sha256")
+        sample = f"{result.get('evidence_origin', 'external')} {facts['label']}"
+        short_id = f" · {digest[:12]}" if digest else ""
+        expected = facts.get("expected_http")
+        visible = f"{facts['visible_http']}/{expected}" if expected is not None else "Unverified"
+        if "attributed" not in facts:
+            signals = "Timing output" if result["source"] == "beacon_detector" else "Unrecorded"
+        else:
+            hits = facts["attributed"]
+            signals = f"{len(hits)} attributed / {facts['raw_alerts']} logged"
+            if hits:
+                signals += " · " + ", ".join(sorted({f"{hit['id']} ({hit['class']})" for hit in hits}))
+        status = "NOT APPLICABLE" if result["status"] == "n/a" else result["status"].upper()
+        values = (f"{name}{version}\n{sample}{short_id}", visible, signals, status, facts.get("control") or "—")
+        for cell, value in zip(table.add_row().cells, values, strict=True):
+            cell.text = INVALID_WORD_TEXT.sub("\ufffd", value)
+    for result in findings:
+        facts = result["raw_output"]
+        details = [f"{names[result['source']]} ({facts['label']}) — {result['notes']}"]
+        if result.get("evidence_path"):
+            details.append(f"Evidence {result['evidence_path']}.")
+        if facts.get("capture_sha256"):
+            details.append(f"Capture SHA-256 {facts['capture_sha256']}.")
+        if facts.get("configuration_sha256"):
+            details.append(f"Configuration SHA-256 {facts['configuration_sha256']}.")
+        if facts.get("collection"):
+            details.append(f"Collection declared {facts['collection']}; file/log validation "
+                           f"{'passed' if facts['collection_valid'] else 'unverified'}.")
+        if facts.get("coverage_note"):
+            details.append(f"Profile scope {facts['coverage_note']}")
+        if facts.get("attributed"):
+            details.append(f"First attributed record {facts['attributed'][0]['line']}.")
+        safe_paragraph(document, " ".join(details))
+
+
 def lifecycle_section(document, trial, kinds):
     document.add_heading("Imported lifecycle observations", level=1)
 
@@ -118,6 +168,7 @@ def generate(
     *, lifecycle_journal: Path | None = None, lifecycle_origin: EvidenceOrigin = EvidenceOrigin.EXTERNAL,
     lifecycle_corroboration: Path | None = None,
     beacon_cutoff: float | None = None, tracee_rows: dict | None = None, research_notes: dict | None = None,
+    network_comparison: list[dict] | None = None,
 ) -> None:
     findings = rootkit_findings(transcript, ebpf_log)
     findings.append(beacon_finding(beacon_log, pcap, cutoff=beacon_cutoff))
@@ -140,6 +191,8 @@ def generate(
         "and kernel configurations. The primary verdicts use archived Module 1 evidence and the supplied "
         "HTTP timing sample. Tracee trials appear separately below."
     )
+    if network_comparison:
+        summary.add_paragraph("The Module 2 security-control table reports each imported tool and capture separately.")
     table = summary.add_table(rows=1, cols=3)
     table.style = "Light Shading Accent 1"
     for cell, label in zip(table.rows[0].cells, ("Technique", "MITRE ATT&CK", "Status"), strict=True):
@@ -154,7 +207,8 @@ def generate(
         reference = f"MITRE ATT&CK — {attack_name} ({row.technique_id}) — {source}"
         report.add_paragraph(reference)
         references[row.technique_id] = reference
-        report.add_heading("Detection status", level=1)
+        historical_timing = network_comparison and path.stem == "http_beaconing"
+        report.add_heading("Historical timing verdict" if historical_timing else "Detection status", level=1)
         report.add_paragraph(status)
         report.add_paragraph("Experimental observation from this lab under the conditions recorded with the evidence.")
         report.add_heading("Supporting evidence", level=1)
@@ -174,6 +228,8 @@ def generate(
                 safe_paragraph(report, context)
             if lifecycle:
                 lifecycle_section(report, lifecycle, (kind,))
+        elif network_comparison:
+            network_control_section(report, network_comparison)
         research_section(report, research_notes.get(path.stem))
         report.add_heading("Business impact", level=1)
         report.add_paragraph(impact)
@@ -202,6 +258,8 @@ def generate(
                 cell.text = INVALID_WORD_TEXT.sub("\ufffd", value)
     if lifecycle:
         lifecycle_section(summary, lifecycle, ("process", "module"))
+    if network_comparison:
+        network_control_section(summary, network_comparison)
     research_section(summary, research_notes.get("summary"))
     with summary_path.open("xb") as output:
         summary.save(output)

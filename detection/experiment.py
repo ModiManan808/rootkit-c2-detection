@@ -16,6 +16,7 @@ from detection.adapters.tracee_adapter import MODES, comparison_rows, events_fil
 from detection.beacon_detector import load_cutoff
 from detection.calibration import DEFAULT_CONFIG, read_config, save_section
 from detection.correlation.lifecycle_evidence import import_journal
+from detection.correlation.network_controls import comparison as compare_network_controls, snapshot_trial
 from detection.detection_result import EvidenceOrigin
 from detection.experiment_analysis import baseline_observations, calibration_notes, network_observations
 from detection.run_manifest import Run, verified_run, write_json
@@ -175,10 +176,13 @@ def analyze_experiment(run, args):
     for tool in ("auditd", "chkrootkit", "rkhunter"):
         if path := getattr(args, f"{tool}_log"):
             run.copy(tool, path, f"baseline-tools/{tool}.log")
-    analyze_inputs(run, args)
+    controls = [(tool, snapshot_trial(run, tool, index, path))
+                for tool in ("suricata", "zeek")
+                for index, path in enumerate(getattr(args, f"{tool}_trial"), 1)]
+    analyze_inputs(run, args, controls=controls)
 
 
-def analyze_inputs(run, args):
+def analyze_inputs(run, args, *, controls=()):
     inputs = current_inputs(run)
     configuration = run.data["configuration"]
     lifecycle = None
@@ -201,6 +205,15 @@ def analyze_inputs(run, args):
     configuration["network_cutoff"] = cutoff
     network = network_observations(inputs, cutoff, configuration.get("network_label", "unknown"))
     run.stage("network", network["status"], network.get("reason") or network.get("control"))
+    if controls:
+        findings = compare_network_controls(controls, cutoff, EvidenceOrigin(args.origin))
+        comparison_path = run.root / "network-controls/comparison.json"
+        write_json(comparison_path, findings)
+        run.register("network-controls", comparison_path)
+        inconclusive = any(row["status"] == "inconclusive" for row in findings)
+        all_unrun = all(row["status"] == "not run" for row in findings if row["source"] != "beacon_detector")
+        status = "INCONCLUSIVE" if inconclusive else "NOT RUN" if all_unrun else "PASS"
+        run.stage("network-controls", status, "See network-controls/comparison.json.")
     baseline = baseline_observations(inputs)
     destination = run.root / "analysis.json"
     write_json(destination, {"origin": configuration.get("evidence_origin", "external"), "lifecycle": lifecycle,
@@ -290,6 +303,8 @@ def build_report(run, inputs, configuration):
         lifecycle_journal=inputs.get("lifecycle"), lifecycle_corroboration=inputs.get("corroboration"),
         lifecycle_origin=EvidenceOrigin(configuration.get("lifecycle_origin", "external")),
         tracee_rows=tracee_inputs(inputs),
+        network_comparison=json.loads(inputs["network-controls"].read_text(encoding="utf-8"))
+        if "network-controls" in inputs else None,
         research_notes={"rootkit_process_hiding": kernel_notes, "rootkit_module_hiding": kernel_notes,
                         "http_beaconing": network_notes,
                         "summary": list(dict.fromkeys(summary_notes + kernel_notes + network_notes))},
@@ -346,6 +361,9 @@ def parse(argv):
             command.add_argument("--lifecycle-corroboration", type=Path)
             for flag in ("tracee-out-of-box", "tracee-tuned", "auditd-log", "chkrootkit-log", "rkhunter-log"):
                 command.add_argument(f"--{flag}", type=Path)
+            for tool in ("suricata", "zeek"):
+                command.add_argument(f"--{tool}-trial", type=Path, action="append", default=[],
+                                     help="offline trial JSON; repeat for separate captures")
         if mode == "calibrate":
             command.add_argument("--benign", nargs="+", type=Path)
             command.add_argument("--beacon", nargs="+", type=Path)
