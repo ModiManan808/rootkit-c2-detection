@@ -78,7 +78,11 @@ def network_control_section(document, findings):
         name = names[result["source"]]
         version = f" {facts['version']}" if facts.get("version") else ""
         digest = facts.get("capture_sha256")
-        sample = f"{result.get('evidence_origin', 'external')} {facts['label']}"
+        label = facts["label"]
+        name_of_sample = facts.get("sample", label)
+        sample = f"{result.get('evidence_origin', 'external')} {name_of_sample}"
+        if name_of_sample != label:
+            sample += f" ({label})"
         short_id = f" · {digest[:12]}" if digest else ""
         expected = facts.get("expected_http")
         visible = f"{facts['visible_http']}/{expected}" if expected is not None else "Unverified"

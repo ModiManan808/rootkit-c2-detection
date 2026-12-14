@@ -30,7 +30,7 @@ class Module2DemoTests(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()) as screen,
             contextlib.redirect_stderr(io.StringIO()),
         ):
-            self.assertEqual(demo.main([str(output)]), 0)
+            self.assertEqual(demo.main([str(output), "--reports"]), 0)
         self.assertEqual(answer.call_count, 9)
         text = screen.getvalue()
         positions = [text.index(f"STEP {number} of 10") for number in range(1, 11)]
@@ -46,6 +46,28 @@ class Module2DemoTests(unittest.TestCase):
             cell.text for row in Document(reports / "http_beaconing.docx").tables[-1].rows for cell in row.cells
         ))
 
+    def test_live_walkthrough_labels_both_workloads_benign_and_skips_reports(self):
+        output = self.root / "live"
+
+        def capture(directory, name, *, health_checks):
+            pcap, listener = demo.archive_paths("beacon" if health_checks else "benign")
+            return demo.Sample(name, "benign", "live", pcap, listener)
+
+        with (
+            patch.object(demo.shutil, "which", return_value=None),
+            patch.object(demo, "collect_live", side_effect=capture) as collect,
+            patch("builtins.input", side_effect=AssertionError("no-pause mode must not read input")),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(demo.main([str(output), "--mode", "live", "--no-pause"]), 0)
+        self.assertEqual([call.kwargs["health_checks"] for call in collect.call_args_list], [True, False])
+        matrix = json.loads((output / "analysis/network-controls/comparison.json").read_text())
+        self.assertEqual({row["evidence_origin"] for row in matrix}, {"live"})
+        self.assertEqual({row["raw_output"]["label"] for row in matrix}, {"benign"})
+        self.assertEqual({row["raw_output"]["sample"] for row in matrix}, {"health-checks", "irregular-http"})
+        self.assertFalse((output / "report").exists())
+
     def test_offline_suricata_command_and_observed_signal(self):
         configuration = self.root / "suricata.yaml"
         configuration.write_text("fixture", encoding="utf-8")
@@ -59,6 +81,7 @@ class Module2DemoTests(unittest.TestCase):
         def execute(command, *, cwd, **kwargs):
             self.assertEqual(command[command.index("-r") + 1], "capture.pcap")
             self.assertNotIn("-i", command)
+            self.assertEqual(kwargs["timeout"], 210)
             rows = []
             for i, ((src, sport, dst, dport), stamp) in enumerate(pcap_check_ins(cwd / "capture.pcap"), 1):
                 fields = dict(flow_id=i, src_ip=src, src_port=sport, dest_ip=dst, dest_port=dport, proto="TCP",
@@ -70,11 +93,14 @@ class Module2DemoTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0)
 
         with patch.object(demo.subprocess, "run", side_effect=execute):
-            path = demo.capture_trial(self.root, "suricata", "beacon", info, review)
+            path = demo.capture_trial(self.root, "suricata", "beacon", info, review, timeout=210)
         result, _ = trial_result("suricata", path, EvidenceOrigin.SYNTHETIC)
         self.assertEqual(result.raw_output["visible_http"], 19)
         self.assertEqual(result.raw_output["logged_signals"], {"100001": 1})
         self.assertIs(result.status, DetectionStatus.DETECTED)
+        with contextlib.redirect_stdout(io.StringIO()) as display:
+            demo.show_trial("suricata", path)
+        self.assertIn('"event_type": "alert"', display.getvalue())
         info["profile_hashes"]["rules_sha256"] = "changed"
         self.assertEqual(demo.reviewed_scope("suricata", info, review)["capability"], "unknown")
 

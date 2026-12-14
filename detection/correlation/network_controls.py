@@ -116,6 +116,8 @@ def trial_result(tool, path, origin):
         label, version, collection = (trial.get(key) for key in ("label", "version", "collection"))
         if isinstance(label, str) and label in ("beacon", "benign"):
             facts["label"] = label
+        if isinstance(trial.get("sample"), str):
+            facts["sample"] = trial["sample"]
         if isinstance(version, str) and version.strip():
             facts["version"] = version
         if not isinstance(collection, str) or collection not in ("complete", "incomplete", "not-run"):
@@ -254,14 +256,17 @@ def comparison(trials, cutoff, origin):
             continue
         label = next(iter(labels[digest]))
         capture_origin = rows[0].evidence_origin
+        sample = rows[0].raw_output.get("sample", label)
         for tool in sorted(TOOLS.keys() - {row.source for row in rows}):
             findings.append(DetectionResult("T1071.001", "HTTP beaconing", tool, Tier.CORRELATION, Status.NOT_RUN,
-                                            dict(label=label, capture_sha256=digest), notes="No trial supplied.",
+                                            dict(label=label, sample=sample, capture_sha256=digest), notes="No trial supplied.",
                                             evidence_origin=capture_origin))
         try:
-            findings.append(timing_result(capture, label, digest, cutoff, capture_origin))
+            timing = timing_result(capture, label, digest, cutoff, capture_origin)
+            timing.raw_output["sample"] = sample
+            findings.append(timing)
         except (OSError, ValueError, OverflowError) as exc:
             findings.append(DetectionResult("T1071.001", "HTTP beaconing", "beacon_detector", Tier.ADAPTER,
-                                            Status.INCONCLUSIVE, dict(label=label, capture_sha256=digest),
+                                            Status.INCONCLUSIVE, dict(label=label, sample=sample, capture_sha256=digest),
                                             notes=str(exc), evidence_origin=capture_origin))
     return [finding.to_dict() for finding in findings]

@@ -6,7 +6,7 @@ Provision these packages before the offline demonstration. If Suricata and Zeek 
 
 ```sh
 sudo apt update
-sudo apt install python3-venv suricata curl gnupg
+sudo apt install python3-venv suricata tcpdump curl gnupg
 zeek_repo=https://download.opensuse.org/repositories/security:/zeek/xUbuntu_24.04
 sudo install -d -m 0755 /etc/apt/keyrings
 curl -fsSL "$zeek_repo/Release.key" | gpg --dearmor | sudo tee /etc/apt/keyrings/zeek.gpg >/dev/null
@@ -23,15 +23,17 @@ suricata -V
 zeek --version
 ```
 
-Run from the project root on the isolated VM. The demo runs as your normal user and reads archived files offline. Use a fresh output directory for each run.
+Run from the project root on the isolated VM. Archived mode runs as your normal user. Live mode needs packet capture permissions. Use a fresh output directory for each run.
 
 ```sh
-.venv/bin/python demo/run_module2_demo.py runs/mentor-module2
+.venv/bin/python demo/run_module2_demo.py runs/mentor-archive --mode archived --suricata-timeout 240
+sudo env PATH=/opt/zeek/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
+  "$PWD/.venv/bin/python" demo/run_module2_demo.py runs/mentor-live --mode live --suricata-timeout 240
 ```
 
-Add `--no-pause` for rehearsal without prompts. The demo pauses after each of the first nine stages. Use `--suricata-config PATH` and `--suricata-rules PATH` if your locally prepared EVE configuration or rules bundle is elsewhere.
+Add `--no-pause` for rehearsal without prompts or `--reports` to generate Word documents. The demo pauses after each of the first nine stages. Suricata gets 180 seconds per offline replay by default. Adjust `--suricata-timeout` in seconds as needed. Use `--suricata-config PATH` and `--suricata-rules PATH` if your EVE configuration or rules bundle is elsewhere.
 
-The demo lists available tools before step 1. Missing tools yield `NOT RUN`; failed or incomplete replay yields `INCONCLUSIVE`. It saves tool logs in `tool-runs/`, the comparison in `analysis/network-controls/comparison.json`, and four Word files in `report/reports/` under the selected directory.
+The demo lists available tools before step 1. Missing tools yield `NOT RUN`. Failed or incomplete replay yields `INCONCLUSIVE`. Live runs save fresh CSV and PCAP pairs in `captures/`. Both fresh samples are labelled benign. Raw tool logs and bounded terminal excerpts come from `tool-runs/`. The comparison is in `analysis/network-controls/comparison.json`. With `--reports`, four Word files go in `report/reports/`. The Word reports retain a separately labelled historical timing verdict.
 
 ### Reviewed detection profiles
 
@@ -49,3 +51,43 @@ Without a review, the demo displays actual visibility and logged alert IDs with 
 5. **Close with the limitation.** These are short localhost trials with one benign control. RITA needs eligible evidence. The tables preserve the historical timing result and show external control results separately.
 
 If a tool is unavailable, use the same demo command and show its recorded `NOT RUN` row. That preserves the distinction between an unrun experiment and a completed trial that missed the behavior.
+
+## Manual live walkthrough
+
+1. **Start with the periodic health checks.** The capture command starts a listener on localhost, prints each accepted request and its CSV timestamp, saves evidence, and stops the listener. Show that a timing alert on this workload would be a benign false positive.
+
+   ```sh
+   sudo "$PWD/.venv/bin/python" module2-c2-beacon/capture_run.py runs/manual-health --health-checks --show-requests
+   ```
+
+2. **Repeat with the irregular control.** Show the spacing change in the terminal and compare the two CSVs and PCAPs.
+
+   ```sh
+   sudo "$PWD/.venv/bin/python" module2-c2-beacon/capture_run.py runs/manual-irregular --benign --show-requests
+   ```
+
+3. **Replay each capture and inspect raw records.** The example uses the default local Suricata config and rules. Run it with a fresh directory and a Zeek binary on `PATH`.
+
+   ```sh
+   for sample in health irregular; do
+     pcap="$PWD/runs/manual-$sample/traffic.pcap"
+     work="$PWD/runs/manual-tools-$sample"
+     mkdir "$work" && mkdir "$work/suricata" "$work/zeek" || break
+     timeout 240s suricata -c /etc/suricata/suricata.yaml -S /var/lib/suricata/rules/suricata.rules \
+       -r "$pcap" -l "$work/suricata" --set pcap-file.delete-when-done=false \
+       >"$work/suricata/engine.log" 2>&1
+     printf 'Suricata exit: %s\n' "$?"
+     (cd "$work/zeek" && zeek -r "$pcap" LogAscii::use_json=T >engine.log 2>&1)
+     printf 'Zeek exit: %s\n' "$?"
+     for log in "$work/suricata/eve.json" "$work/zeek/conn.log" "$work/zeek/http.log" "$work/zeek/notice.log"; do
+       if [ -s "$log" ]; then head -n 2 "$log"; else printf 'No records available in %s\n' "$log"; fi
+     done
+   done
+   ```
+
+4. **Show the existing timing comparator.** Interpret each verdict against the known benign label. Then use the interactive demo for the validated comparison matrix. [Manual trial import format](module2-control-validation.md#2-record-scope-and-import-the-tool-output)
+
+   ```sh
+   .venv/bin/python -m detection.beacon_detector runs/manual-health/traffic.pcap
+   .venv/bin/python -m detection.beacon_detector runs/manual-irregular/traffic.pcap
+   ```
