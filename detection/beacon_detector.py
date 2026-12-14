@@ -31,10 +31,21 @@ def read_csv(log_path: Path):
     return arrivals
 
 
+def check_in_packet(packet):
+    from scapy.layers.inet import IP, TCP
+
+    if IP in packet and TCP in packet:
+        ip, tcp = packet[IP], packet[TCP]
+        if (ip.dst == "127.0.0.1" and tcp.dport == 8765
+                and bytes(tcp.payload).startswith(b"POST /check-in HTTP/1.")):
+            return (ip.src, tcp.sport, ip.dst, tcp.dport), tcp.seq
+    return None
+
+
 def pcap_check_ins(log_path: Path):
     """Yield captured lab HTTP requests before computing any timing statistics."""
     try:
-        from scapy.all import IP, TCP, PcapReader, Scapy_Exception
+        from scapy.all import PcapReader, Scapy_Exception
     except ImportError as exc:
         raise ValueError("install Scapy to read packet captures") from exc
 
@@ -42,18 +53,11 @@ def pcap_check_ins(log_path: Path):
     try:
         with log_path.open("rb") as capture, PcapReader(capture) as packets:
             for packet in packets:
-                if IP not in packet or TCP not in packet:
-                    continue
-                ip, tcp = packet[IP], packet[TCP]
-                if ip.dst != "127.0.0.1" or tcp.dport != 8765:
-                    continue
                 # shortcut: request line must fit in its first segment, use TCP reassembly for broader captures
-                if not bytes(tcp.payload).startswith(b"POST /check-in HTTP/1."):
-                    continue
-                request = (ip.src, tcp.sport, tcp.seq)
-                if request not in seen:
+                request = check_in_packet(packet)
+                if request is not None and request not in seen:
                     seen.add(request)
-                    yield (ip.src, tcp.sport, ip.dst, tcp.dport), float(packet.time)
+                    yield request[0], float(packet.time)
     except Scapy_Exception as exc:
         raise ValueError(f"invalid packet capture: {exc}") from exc
 

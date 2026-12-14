@@ -81,6 +81,9 @@ class Module2DemoTests(unittest.TestCase):
         def execute(command, *, cwd, **kwargs):
             self.assertEqual(command[command.index("-r") + 1], "capture.pcap")
             self.assertNotIn("-i", command)
+            self.assertEqual(command[command.index("-k") + 1], "all")
+            self.assertIn("unix-command.enabled=no", command)
+            self.assertIn("detect.sgh-mpm-caching=no", command)
             self.assertEqual(kwargs["timeout"], 210)
             rows = []
             for i, ((src, sport, dst, dport), stamp) in enumerate(pcap_check_ins(cwd / "capture.pcap"), 1):

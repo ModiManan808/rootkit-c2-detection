@@ -7,6 +7,7 @@ from pathlib import Path
 
 from detection.adapters import suricata_adapter, zeek_adapter
 from detection.beacon_detector import MIN_INTERVALS, pcap_check_ins, read_csv, run as timing_detector
+from detection.capture_provenance import read_checksum_provenance
 from detection.detection_result import DetectionResult, DetectionStatus as Status, EvidenceOrigin, Tier
 from detection.run_manifest import artifact, fingerprint
 
@@ -33,6 +34,7 @@ def trial_files(path, trial):
         if (not isinstance(name, str) or not name or any(char in name for char in "/\\:")
                 or name.casefold() in used or role not in {
                     "capture", "listener", "configuration", "rules", "diagnostics", "eve", "conn", "http", "notice",
+                    "raw_capture", "normalization",
                 }):
             raise ValueError(f"Invalid or duplicate evidence filename or role: {name!r} ({role}).")
         used.add(name.casefold())
@@ -89,6 +91,9 @@ def match_logs(tool, records, requests, signals, facts):
         facts["raw_alerts"] += 1
         logged = facts["logged_signals"]
         logged[row.signal] = logged.get(row.signal, 0) + 1
+        if tool == "suricata" and row.signal == "2200074":
+            facts["checksum_alerts"] += 1
+            continue
         if row.signal not in signals:
             continue
         eligible = [
@@ -103,9 +108,9 @@ def match_logs(tool, records, requests, signals, facts):
 
 
 def trial_result(tool, path, origin):
-    facts = dict(label="unknown", version=None, collection="unknown", collection_valid=False, capability="unknown",
+    facts = dict(label="unknown", version=None, collection="unknown", exit_code=None, collection_valid=False, capability="unknown",
                  capture_sha256=None, configuration_sha256=None, expected_http=None, visible_http=0, visible_flows=0,
-                 raw_alerts=0, logged_signals={}, unattributed_reviewed_alerts=0, attributed=[], control=None)
+                 raw_alerts=0, checksum_alerts=0, logged_signals={}, unattributed_reviewed_alerts=0, attributed=[], control=None)
     result = DetectionResult("T1071.001", "HTTP beaconing", tool, Tier.CORRELATION, Status.INCONCLUSIVE,
                              facts, path.as_posix(), evidence_origin=origin)
     capture = None
@@ -123,6 +128,7 @@ def trial_result(tool, path, origin):
         if not isinstance(collection, str) or collection not in ("complete", "incomplete", "not-run"):
             raise ValueError("Invalid collection state.")
         facts["collection"] = collection
+        facts["exit_code"] = trial.get("exit_code")
         if trial.get("tool") != tool or facts["label"] == "unknown":
             raise ValueError("Expected the selected tool and an explicit beacon or benign label.")
         files = {}
@@ -137,8 +143,32 @@ def trial_result(tool, path, origin):
             if role == "configuration":
                 facts["configuration_sha256"] = digest
             if role == "capture":
-                capture = file
                 facts["capture_sha256"] = digest
+        if trial.get("input_valid") is False:
+            result.notes = str(trial.get("reason") or "Capture did not reconcile.")
+            return result, None
+        capture = files.get("capture")
+        if {"raw_capture", "normalization"} & files.keys():
+            capture = None  # Do not send an unverified derivative to the timing comparator.
+            if label != "benign" or not {"capture", "listener", "raw_capture", "normalization"} <= files.keys():
+                raise ValueError("A replay derivative requires a benign label, listener CSV, original PCAP and provenance.")
+            provenance = read_checksum_provenance(files["raw_capture"], files["capture"], files["normalization"])
+            facts.update(raw_capture_sha256=provenance["raw_sha256"],
+                         replay_operation=provenance["operation"], replay_tool_version=provenance["version"])
+            capture = files["raw_capture"]
+        requests = defaultdict(list)
+        if capture is not None:
+            original = capture
+            capture = None
+            for endpoints, stamp in pcap_check_ins(original):
+                requests[endpoints].append(stamp)
+            if "listener" in files:
+                observed = Counter()
+                for endpoints, stamps in requests.items():
+                    observed[endpoints[0]] += len(stamps)
+                if observed != {ip: len(stamps) for ip, stamps in read_csv(files["listener"]).items()}:
+                    raise ValueError("Listener and PCAP check-in counts differ by source.")
+            capture = original
         if collection == "not-run":
             result.status = Status.NOT_RUN
             result.notes = str(trial.get("reason") or "No tool execution recorded.")
@@ -160,21 +190,14 @@ def trial_result(tool, path, origin):
         signals = trial.get("signals", {})
         if not isinstance(signals, dict) or any(v not in ("beacon", "related") for v in signals.values()):
             raise ValueError("Signals must map exact tool IDs to beacon or related.")
+        if tool == "suricata" and "2200074" in signals:
+            raise ValueError("Suricata SID 2200074 is a checksum diagnostic and cannot establish beacon coverage.")
         if capability == "configured" and "beacon" not in signals.values():
             raise ValueError("Configured beacon coverage requires at least one reviewed beacon signal ID.")
         if capability == "not-configured" and "beacon" in signals.values():
             raise ValueError("Beacon signal mapping conflicts with the declared coverage.")
 
-        requests = defaultdict(list)
-        for endpoints, stamp in pcap_check_ins(capture):
-            requests[endpoints].append(stamp)
         facts["expected_http"] = sum(map(len, requests.values()))
-        if "listener" in files:
-            observed = Counter()
-            for endpoints, stamps in requests.items():
-                observed[endpoints[0]] += len(stamps)
-            if observed != {ip: len(stamps) for ip, stamps in read_csv(files["listener"]).items()}:
-                raise ValueError("Listener and PCAP check-in counts differ by source.")
         records = list(TOOLS[tool].read(files))
         facts["collection_valid"] = True
         if not requests:
@@ -239,15 +262,19 @@ def comparison(trials, cutoff, origin):
     findings = []
     captures = {}
     labels = defaultdict(set)
+
+    def original_digest(row):
+        return row.raw_output.get("raw_capture_sha256") or row.raw_output.get("capture_sha256")
+
     for tool, path in trials:
         result, capture = trial_result(tool, path, origin)
         findings.append(result)
-        digest = result.raw_output["capture_sha256"]
+        digest = original_digest(result)
         if digest and capture:
             labels[digest].add(result.raw_output["label"])
             captures[digest] = capture
     for digest, capture in captures.items():
-        rows = [row for row in findings if row.raw_output.get("capture_sha256") == digest]
+        rows = [row for row in findings if original_digest(row) == digest]
         if len(labels[digest]) != 1:
             for row in rows:
                 row.status = Status.INCONCLUSIVE

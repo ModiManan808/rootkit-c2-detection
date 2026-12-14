@@ -145,6 +145,14 @@ class NetworkControlsTests(unittest.TestCase):
         self.assertEqual(result.raw_output["raw_alerts"], 1)
         self.assertFalse(result.raw_output["attributed"])
 
+    def test_checksum_alert_is_a_diagnostic_and_cannot_be_reviewed_as_a_beacon(self):
+        result = self.result(signal="2200074", capability="unknown", signals={})
+        self.assertEqual(result.raw_output["checksum_alerts"], 1)
+        self.assertEqual(result.raw_output["attributed"], [])
+        result = self.result(signal="2200074", signals={"2200074": "beacon"})
+        self.assertIs(result.status, Status.INCONCLUSIVE)
+        self.assertIn("checksum diagnostic", result.notes)
+
     def test_valid_but_ineligible_packet_capture_has_no_miss(self):
         path = self.fixture(listener=None)
         capture = path.parent / "capture.pcap"

@@ -36,8 +36,9 @@ for item in beacon benign; do
     cd "$work/suricata-$item" || exit
     suricata -V >version.txt
     code=0
-    suricata -c configuration.yaml -S rules.rules -r capture.pcap -l "$PWD" \
-      --set pcap-file.delete-when-done=false >engine.log 2>&1 || code=$?
+    timeout 300s suricata -c configuration.yaml -S rules.rules -r capture.pcap -l "$PWD" \
+      -k all --init-errors-fatal --set pcap-file.delete-when-done=false \
+      --set unix-command.enabled=no --set detect.sgh-mpm-caching=no >engine.log 2>&1 || code=$?
     printf '%s\n' "$code" >exit.txt
   )
   (
@@ -57,7 +58,7 @@ done
 )
 ```
 
-Use fresh directories. Confirm the Suricata YAML enables EVE alert, HTTP, and flow records, and inspect startup and rule-loading diagnostics. `-S` selects the existing rules snapshot explicitly. Preserve any YAML includes and reference them in the profile review. Zeek may omit `notice.log` when no notice is logged. The command records that absence after a successful exit and supplies an empty notice stream. A missing HTTP or connection log remains an evidence gap. Keep diagnostics and keep default checksum handling for these captures. [Suricata offline flags](https://docs.suricata.io/en/suricata-7.0.3/command-line-options.html) · [Zeek PCAP and log formats](https://docs.zeek.org/en/current/quickstart.html)
+Use fresh directories. Confirm the Suricata YAML enables EVE alert, HTTP, and flow records, and inspect startup and rule-loading diagnostics. `-S` selects the existing rules snapshot explicitly. Preserve any YAML includes and reference them in the profile review. The offline process skips the optional Hyperscan cache and Unix socket so it can run alongside the service. Suricata checks all checksums with `-k all`. Zeek uses the standalone default validation. An empty notice stream after a successful exit records that Zeek produced no notice log. A missing HTTP or connection log remains an evidence gap. [Suricata offline flags](https://docs.suricata.io/en/suricata-8.0.3/command-line-options.html) · [Suricata Hyperscan cache](https://docs.suricata.io/en/suricata-8.0.3/performance/hyperscan.html#hyperscan-caching) · [Zeek checksum default](https://docs.zeek.org/en/v8.0.12/scripts/base/init-bare.zeek.html#id-ignore_checksums)
 
 ## 2. Record scope and import the tool output
 

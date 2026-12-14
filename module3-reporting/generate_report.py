@@ -85,8 +85,8 @@ def network_control_section(document, findings):
             sample += f" ({label})"
         short_id = f" · {digest[:12]}" if digest else ""
         expected = facts.get("expected_http")
-        visible = f"{facts['visible_http']}/{expected}" if expected is not None else "Unverified"
-        if "attributed" not in facts:
+        visible = f"{facts['visible_http']}/{expected}" if expected is not None and facts.get("collection_valid", True) else "Unverified"
+        if "attributed" not in facts or not facts["collection_valid"]:
             signals = "Timing output" if result["source"] == "beacon_detector" else "Unrecorded"
         else:
             hits = facts["attributed"]
@@ -103,12 +103,16 @@ def network_control_section(document, findings):
         if result.get("evidence_path"):
             details.append(f"Evidence {result['evidence_path']}.")
         if facts.get("capture_sha256"):
-            details.append(f"Capture SHA-256 {facts['capture_sha256']}.")
+            capture_kind = "Replay PCAP" if facts.get("raw_capture_sha256") else "Capture"
+            details.append(f"{capture_kind} SHA-256 {facts['capture_sha256']}.")
+        if facts.get("raw_capture_sha256"):
+            details.append(f"Derived diagnostic input via {facts['replay_operation']} ({facts['replay_tool_version']}). "
+                           f"Original PCAP SHA-256 {facts['raw_capture_sha256']}.")
         if facts.get("configuration_sha256"):
             details.append(f"Configuration SHA-256 {facts['configuration_sha256']}.")
         if facts.get("collection"):
-            details.append(f"Collection declared {facts['collection']}; file/log validation "
-                           f"{'passed' if facts['collection_valid'] else 'unverified'}.")
+            details.append(f"Execution {facts['collection']} (exit {facts.get('exit_code')}). "
+                           f"Evidence {'verified' if facts['collection_valid'] else 'unverified'}.")
         if facts.get("coverage_note"):
             details.append(f"Profile scope {facts['coverage_note']}")
         if facts.get("attributed"):

@@ -88,9 +88,10 @@ Implementation is complete for all three modules. The beacon, listener, capture,
 - **Correlation tier** — compares detection output against eBPF and listener evidence to produce a per-technique `DetectionStatus` (detected / missed / partial).
 - **Manual tier** — human-reviewed findings merged in alongside automated results.
 
-### ✅ Module 2 — C2 Beaconing (loopback and PCAP verified on Windows)
+### ✅ Module 2 — HTTP beaconing detection validation
 
 - Module 2 evaluates existing controls against known lab HTTP behavior. Suricata EVE and Zeek logs supply external visibility and security evidence. The existing timing detector is an additional research comparator. The mentor demo supports archived replay and live benign localhost capture, with optional Word reports. [Ubuntu demo commands and manual walkthrough](docs/module2-mentor-demo.md) · [Offline validation](docs/module2-control-validation.md)
+- Fresh Windows benign runs reconciled both listener and PCAP counts. In the author's Ubuntu diagnostic, both engines achieved 13/13 HTTP visibility on a checksum-corrected copy of the irregular recording. The demo preserves original PCAPs and verifies checksum-only replay copies. Fresh Ubuntu verification of both workloads and profile applicability remains pending.
 - The agent sends a fixed JSON check-in to `127.0.0.1:8765` with 5–15 seconds of jitter between requests. The listener records the UTC timestamp and peer address in a CSV.
 - The detector reports `DETECTED` for a source with at least 10 inter-arrival intervals and relative standard deviation at or below the configured cutoff. It warns and falls back to 40% without a fit. Regular benign traffic can still trigger it. [Calibration methodology](docs/calibration-methodology.md)
 - A 15½-minute Windows loopback run recorded 98 check-ins. The detector reported `DETECTED` with a 9.59-second mean gap and 30.86% relative standard deviation. [Raw check-ins](docs/evidence/beacon_checkins.csv) · [Detector output](docs/evidence/beacon_detector_run.log)
