@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -67,6 +68,24 @@ class Module2DemoTests(unittest.TestCase):
         self.assertEqual({row["raw_output"]["label"] for row in matrix}, {"benign"})
         self.assertEqual({row["raw_output"]["sample"] for row in matrix}, {"health-checks", "irregular-http"})
         self.assertFalse((output / "report").exists())
+
+    def test_matrix_distinguishes_verified_visibility_from_unknown_detection(self):
+        result = {"source": "zeek", "evidence_origin": "live", "status": "inconclusive",
+                  "raw_output": {"label": "benign", "sample": "health-checks", "collection": "complete",
+                                 "exit_code": 0, "collection_valid": True, "visible_http": 13,
+                                 "expected_http": 13, "raw_alerts": 0, "attributed": [], "control": None}}
+        with contextlib.redirect_stdout(io.StringIO()) as screen:
+            demo.show_matrix([result])
+        columns = [part.strip() for part in screen.getvalue().splitlines()[-1].split("|")]
+        self.assertEqual(columns[2:4], ["complete (exit 0)", "verified"])
+        self.assertEqual(columns[5:8], ["13/13", "0/0", "INCONCLUSIVE"])
+        module = runpy.run_path(str(demo.ROOT / "module3-reporting" / "generate_report.py"))
+        document = Document()
+        result["notes"] = "Applicability is unverified."
+        module["network_control_section"](document, [result])
+        cells = [cell.text for cell in document.tables[0].rows[-1].cells]
+        self.assertIn("complete (exit 0); evidence verified", cells[0])
+        self.assertEqual(cells[1:4], ["13/13", "0 attributed / 0 logged", "INCONCLUSIVE"])
 
     def test_offline_suricata_command_and_observed_signal(self):
         configuration = self.root / "suricata.yaml"

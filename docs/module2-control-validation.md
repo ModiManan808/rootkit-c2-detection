@@ -117,6 +117,8 @@ Read `runs/module2-import/network-controls/comparison.json` and the tables in `h
 
 ## 3. Interpret the matrix
 
+Execution, evidence validation, HTTP visibility and observed alerts or notices are recorded independently of the detection verdict. In particular, an exit-zero, evidence-verified row can show full HTTP visibility and zero observed alerts while coverage remains inconclusive. See the [mentor walkthrough](module2-mentor-demo.md#reviewed-detection-profiles) for effective-profile evidence.
+
 - `DETECTED` requires an attributed beacon classification. On the benign control it is explicitly a **false positive**.
 - `PARTIAL` means an attributable related security signal. Ordinary connections and HTTP transactions count toward visibility.
 - `MISSED` requires complete eligible beacon evidence, full HTTP visibility, and an applicable configured profile with no attributable alert.

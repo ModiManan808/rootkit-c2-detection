@@ -65,12 +65,13 @@ def research_section(document, notes):
 def network_control_section(document, findings):
     document.add_heading("Module 2 security-control comparison", level=1)
     document.add_paragraph(
-        "Each row evaluates one tool profile and capture. Visibility records HTTP parsing. "
-        "Detection requires an attributed security signal. The lab timing rule is an additional research comparator."
+        "Each row records execution, evidence, HTTP visibility, observed security records and a detection verdict. "
+        "A successful replay with zero logged alerts or notices can have an inconclusive detection verdict when profile coverage is unknown. "
+        "The lab timing rule is a separate research comparator."
     )
     table = document.add_table(rows=1, cols=5)
     table.style = "Light Shading Accent 1"
-    for cell, value in zip(table.rows[0].cells, ("Tool and capture", "HTTP visibility", "Security signal", "Verdict", "Benign control"), strict=True):
+    for cell, value in zip(table.rows[0].cells, ("Tool, capture and run", "HTTP visibility", "Security records", "Detection verdict", "Benign control"), strict=True):
         cell.text = value
     names = {"suricata": "Suricata", "zeek": "Zeek", "beacon_detector": "Lab timing comparator"}
     for result in findings:
@@ -94,7 +95,13 @@ def network_control_section(document, findings):
             if hits:
                 signals += " · " + ", ".join(sorted({f"{hit['id']} ({hit['class']})" for hit in hits}))
         status = "NOT APPLICABLE" if result["status"] == "n/a" else result["status"].upper()
-        values = (f"{name}{version}\n{sample}{short_id}", visible, signals, status, facts.get("control") or "—")
+        execution = ""
+        if facts.get("collection"):
+            exit_code = facts.get("exit_code")
+            exit_text = f" (exit {exit_code})" if exit_code is not None else ""
+            evidence = "verified" if facts["collection_valid"] else "unverified"
+            execution = f"\n{facts['collection']}{exit_text}; evidence {evidence}"
+        values = (f"{name}{version}\n{sample}{short_id}{execution}", visible, signals, status, facts.get("control") or "—")
         for cell, value in zip(table.add_row().cells, values, strict=True):
             cell.text = INVALID_WORD_TEXT.sub("\ufffd", value)
     for result in findings:

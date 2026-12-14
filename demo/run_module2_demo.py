@@ -203,7 +203,6 @@ def show_raw_logs(tool, manifest, files):
 def show_trial(tool, manifest):
     result, _ = trial_result(tool, manifest, EvidenceOrigin.ARCHIVED)
     facts = result.raw_output
-    presentation.result(result.notes, status_label(result.status.value))
     print(f"Execution {facts['collection']} (exit {facts['exit_code']}); "
           f"evidence {'verified' if facts['collection_valid'] else 'unverified'}.")
     if facts["collection_valid"] and facts["expected_http"] is not None:
@@ -218,6 +217,7 @@ def show_trial(tool, manifest):
         if facts["attributed"]:
             record = facts["attributed"][0]
             print(f"First attributed signal: {record['id']} ({record['class']}), {record['line']}.")
+    print(f"Detection verdict: {status_label(result.status.value)}. {result.notes}")
     if facts["control"]:
         print(f"Benign control: {facts['control']}.")
     show_raw_logs(tool, manifest, facts.get("files", {}))
@@ -262,11 +262,13 @@ def show_matrix(rows):
         if name != facts["label"]:
             sample += f" ({facts['label']})"
         execution = facts.get("collection", "timing" if row["source"] == "beacon_detector" else "not-run")
+        if facts.get("exit_code") is not None:
+            execution += f" (exit {facts['exit_code']})"
         evidence = ("verified" if facts["collection_valid"] else "unverified") if "collection_valid" in facts else "—"
         replay = "derived" if facts.get("raw_capture_sha256") else ("raw" if facts.get("capture_sha256") else "—")
         values.append((NAMES[row["source"]], sample, execution, evidence, replay, visible, alerts,
                        status_label(row["status"]), facts.get("control") or "—"))
-    headings = ("Control", "Sample", "Run", "Evidence", "PCAP", "HTTP seen", "Alerts matched/total", "Verdict", "Benign outcome")
+    headings = ("Control", "Sample", "Run", "Evidence", "PCAP", "HTTP seen", "Security records attributed/total", "Detection verdict", "Benign outcome")
     widths = [max(map(len, column)) for column in zip(headings, *values)]
     for row in (headings, tuple("-" * width for width in widths), *values):
         print(" | ".join(value.ljust(width) for value, width in zip(row, widths)))
@@ -402,7 +404,7 @@ def run(args):
         manifests.append((tool, path))
         show_trial(tool, path)
     show_timing(control, cutoff)
-    stage(8, "Detection-validation matrix",
+    stage(8, "Execution, visibility and detection matrix",
           "The matrix separates execution, evidence checks, HTTP visibility, security records and verdicts. "
           "Both security tools use the same replay input. Timing uses the original PCAP.")
     analysis = output / "analysis"
@@ -418,8 +420,9 @@ def run(args):
         presentation.result("The pipeline could not build the comparison matrix.", "INCONCLUSIVE")
     stage(9, "Detection gaps and limits",
           "These short loopback samples share one HTTP request format. Review the profile scope, capture visibility and attribution before interpreting alert silence.")
-    print("INCONCLUSIVE means the evidence or capability was insufficient. NOT RUN means no trial executed. "
-          "NOT APPLICABLE covers an out-of-scope profile or an expected benign negative.")
+    print("A completed run can verify HTTP visibility and record zero security alerts while detection coverage remains unverified. "
+          "An INCONCLUSIVE detection verdict does not by itself indicate an execution failure. "
+          "NOT RUN means no trial executed. NOT APPLICABLE covers an out-of-scope profile or an expected benign negative.")
     stage(10, "Save the demonstration",
           "The comparison and raw evidence stay in this run directory. Word reports are optional.")
     if not matrix.is_file():
