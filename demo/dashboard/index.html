@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Detection validation lab</title>
+  <link rel="stylesheet" href="/observer.css">
+  <script defer src="/observer.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Detection validation lab</h1>
+    <p>Observations, security findings, and supporting evidence</p>
+  </header>
+  <nav aria-label="Research modules">
+    <button type="button" aria-pressed="false" aria-controls="rootkit">Module 1 · Rootkit</button>
+    <button type="button" aria-pressed="true" aria-controls="network">Module 2 · Network</button>
+    <button type="button" aria-pressed="false" aria-controls="reports">Module 3 · Reports</button>
+  </nav>
+  <main>
+    <p id="connection" role="status">Connecting to the local observer.</p>
+    <section id="rootkit" hidden aria-labelledby="rootkit-title">
+      <h2 id="rootkit-title">Rootkit detection validation</h2>
+      <p>Archived laboratory evidence</p>
+      <div id="rootkit-evidence"></div>
+    </section>
+    <section id="network" aria-labelledby="network-title">
+      <h2 id="network-title">Network detection validation</h2>
+      <div id="topology" class="topology"></div>
+      <p id="activity" role="status">Waiting for a demo run.</p>
+      <p id="phase"></p>
+      <div id="network-evidence"></div>
+    </section>
+    <section id="reports" hidden aria-labelledby="reports-title">
+      <h2 id="reports-title">Results and reports</h2>
+      <div id="results"></div>
+      <div id="current-results"></div>
+      <h3>Experimental limits</h3>
+      <p>The positive beacon case comes from an archived loopback recording. Fresh workloads are benign controls. HTTP visibility measures parsing. Security claims require reviewed detector coverage and evidence tied to the lab transaction.</p>
+      <div id="downloads"></div>
+    </section>
+  </main>
+</body>
+</html>

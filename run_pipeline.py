@@ -19,18 +19,26 @@ def main() -> None:
     parser.add_argument("--replay", action="store_true", help="analyze archived PCAP and CSV without capturing traffic")
     parser.add_argument("--duration", type=int, default=180, help="live beacon run time in seconds (default: 180)")
     parser.add_argument("--demo", "--present", action="store_true", help="narrate the run and pause at phase transitions")
+    parser.add_argument("--observe", action="store_true", help="publish demo observations for the local dashboard")
     args = parser.parse_args()
     if args.duration <= 0:
         parser.error("--duration must be positive")
+    if args.observe and not (args.demo and args.replay):
+        parser.error("--observe requires --demo --replay")
     output = args.output_dir.resolve()
 
     pairs = {}
+    emit = None
     try:
         output.mkdir(parents=True, exist_ok=False)
         if args.demo:
             from demo import presentation
             from detection.beacon_detector import load_cutoff, print_results, run as detect
             from detection.correlation.saved_evidence import rootkit_findings
+            emit = presentation.observer(output) if args.observe else None
+            if emit:
+                emit("topology", {"mode": "archived" if args.replay else "live"})
+                emit("activity", "Reviewing saved rootkit evidence")
 
             presentation.phase(
                 "Reviewing the saved rootkit experiment",
@@ -44,6 +52,8 @@ def main() -> None:
             ), strict=True):
                 presentation.result(f"{finding.technique_name}: {observation} This is the baseline verdict from the saved run.",
                                     finding.overall_status.value)
+            if emit:
+                emit("rootkit", [finding.to_dict() for finding in findings])
             presentation.pause("move to the traffic samples")
             if args.replay:
                 presentation.phase(
@@ -57,6 +67,8 @@ def main() -> None:
                 )
 
         for label, archive in (("beacon", "beacon_pcap"), ("benign", "benign_http")):
+            if emit:
+                emit("activity", f"{'Opening archived' if args.replay else 'Recording local'} {label} sample")
             if args.replay:
                 pair = (EVIDENCE / f"{archive}_checkins.csv", EVIDENCE / f"{archive}_run.pcap")
             else:
@@ -73,6 +85,10 @@ def main() -> None:
             if args.demo:
                 for path in pair:
                     (ROOT / path).stat()
+                if emit:
+                    from demo.run_module2_demo import Sample, show_evidence
+
+                    show_evidence(Sample(label, label, "archived", pair[1], pair[0]), emit)
                 continue
             with (output / f"{label}_detector.log").open("x", encoding="utf-8", newline="\n") as log:
                 for path in pair:
@@ -98,6 +114,9 @@ def main() -> None:
                         log.write("\n")
                         sample = "Repeated check-ins" if label == "beacon" else "Irregular comparison"
                         presentation.timing_results(detections, cutoff, f"{sample} ({view})")
+                        if emit:
+                            for detection in detections:
+                                emit("timing", {"sample": f"{sample} ({view})", "cutoff": cutoff, **detection.to_dict()})
             presentation.pause("review what will go into the reports")
             presentation.phase(
                 "Preparing the Word reports",
@@ -112,6 +131,8 @@ def main() -> None:
             "--output-dir", str(output / "reports"),
         ]
         if args.demo:
+            if emit:
+                emit("activity", "Generating Word reports")
             subprocess.run(report_command, cwd=ROOT, check=True, capture_output=True, text=True)
             from docx import Document
 
@@ -124,13 +145,19 @@ def main() -> None:
                     "Saved loopback" if args.replay else "Live loopback"
                 )
                 print(f"{name:<33} | {evidence:<14} | {presentation.verdict(status)}")
+            if emit:
+                emit("activity", "Demo complete")
         else:
             subprocess.run(report_command, cwd=ROOT, check=True)
     except (ValueError, csv.Error) as exc:
+        if emit:
+            emit("activity", f"Demo stopped: {exc}")
         if not args.demo:
             raise
         parser.exit(1, f"Presentation could not evaluate the evidence: {exc}\n")
     except (OSError, subprocess.CalledProcessError) as exc:
+        if emit:
+            emit("activity", f"Demo stopped: {exc}")
         if args.demo and isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
             print(exc.stderr, file=sys.stderr, end="")
         parser.exit(1, f"Pipeline failed: {exc}\n")

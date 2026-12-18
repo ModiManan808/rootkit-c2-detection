@@ -90,6 +90,8 @@ Implementation is complete for all three modules. The beacon, listener, capture,
 
 ### ✅ Module 2 — HTTP beaconing detection validation
 
+The mentor demonstration can show distributed benign HTTP across the Ubuntu and Kali host-only network. Its read-only browser observer also displays archived Module 1 evidence and the generated Word reports. [Two-VM setup and demonstration](docs/two-vm-setup.md)
+
 - Module 2 evaluates existing controls against known lab HTTP behavior. Suricata EVE and Zeek logs supply external visibility and security evidence. The existing timing detector is an additional research comparator. The mentor demo supports archived replay and live benign localhost capture, with optional Word reports. [Ubuntu demo commands and manual walkthrough](docs/module2-mentor-demo.md) · [Offline validation](docs/module2-control-validation.md)
 - Fresh Windows benign runs reconciled both listener and PCAP counts. In the author's Ubuntu diagnostic, both engines achieved 13/13 HTTP visibility on a checksum-corrected copy of the irregular recording. The demo preserves original PCAPs and verifies checksum-only replay copies. Fresh Ubuntu verification of both workloads and profile applicability remains pending.
 - The agent sends a fixed JSON check-in to `127.0.0.1:8765` with 5–15 seconds of jitter between requests. The listener records the UTC timestamp and peer address in a CSV.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record loopback HTTP check-ins in a fresh CSV."""
+"""Record benign HTTP check-ins in a fresh CSV."""
 
 import argparse
 import csv
@@ -7,17 +7,31 @@ import json
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from detection.lab_network import LOOPBACK, PORT, lab_pair
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log_path", type=Path, help="new CSV path for this run")
+    parser.add_argument("--bind", default=LOOPBACK, help="Kali host-only IP for the distributed lab")
+    parser.add_argument("--allow-source", help="Ubuntu host-only IP for the distributed lab")
     args = parser.parse_args()
+    if args.bind != LOOPBACK or args.allow_source:
+        try:
+            args.allow_source, args.bind = lab_pair(args.allow_source, args.bind)
+        except ValueError as exc:
+            parser.error(str(exc))
 
     class CheckInHandler(BaseHTTPRequestHandler):
         timeout = 5
 
         def do_POST(self) -> None:
+            if args.allow_source and self.client_address[0] != args.allow_source:
+                self.send_error(403)
+                return
             if self.path != "/check-in":
                 self.send_error(404)
                 return
@@ -38,12 +52,12 @@ def main() -> None:
             self.end_headers()
 
     try:
-        with HTTPServer(("127.0.0.1", 8765), CheckInHandler) as server:
+        with HTTPServer((args.bind, PORT), CheckInHandler) as server:
             with args.log_path.open("x", newline="", encoding="utf-8") as log_file:
                 writer = csv.writer(log_file, lineterminator="\n")
                 writer.writerow(("timestamp", "source"))
                 log_file.flush()
-                print(f"Listening on 127.0.0.1:8765. Writing {args.log_path}", flush=True)
+                print(f"Listening on {args.bind}:{PORT}. Writing {args.log_path}", flush=True)
                 server.serve_forever()
     except KeyboardInterrupt:
         pass

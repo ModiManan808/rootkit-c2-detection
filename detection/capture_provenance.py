@@ -1,4 +1,4 @@
-"""Check that a benign loopback replay copy changes only IPv4/TCP checksums."""
+"""Check that a benign HTTP replay copy changes only IPv4/TCP checksums."""
 
 import json
 from itertools import zip_longest

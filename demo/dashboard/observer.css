@@ -1,0 +1,27 @@
+:root { color-scheme: light; font: 100%/1.5 system-ui, sans-serif; color: #172638; background: #f7f9fc; }
+body { max-width: 78rem; margin: auto; padding: 1.5rem clamp(1rem, 4vw, 3.5rem); }
+h1, h2, h3, p { margin: 0 0 .5rem; }
+h1 { font-size: clamp(1.8rem, 4vw, 2.5rem); line-height: 1.15; }
+h2 { font-size: 1.55rem; }
+h3 { margin-top: 1.2rem; font-size: 1.1rem; }
+header p, #phase, #connection { color: #425570; }
+nav { display: flex; gap: .5rem; flex-wrap: wrap; margin: 1.25rem 0; border-bottom: 1px solid #c4d0df; }
+button { font: inherit; font-weight: 600; min-height: 44px; color: #172638; cursor: pointer; border: 1px solid #c4d0df; border-radius: .45rem .45rem 0 0; padding: .45rem .85rem; background: #fff; }
+button[aria-pressed="true"] { background: #153d65; color: white; border-color: #153d65; }
+:focus-visible { outline: 3px solid #126cac; outline-offset: 3px; }
+#connection:empty, #phase:empty { display: none; }
+.topology { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; margin: .8rem 0; }
+.topology span { background: #fff; border: 1px solid #b7c6d8; border-radius: .4rem; padding: .45rem .7rem; }
+.topology .arrow { background: transparent; border: 0; padding: 0; }
+#activity { font-weight: 650; border-left: .25rem solid #126cac; padding-left: .65rem; }
+.counts { display: flex; flex-wrap: wrap; gap: .6rem 1.6rem; }
+.counts strong { display: block; font-size: 1.85rem; line-height: 1.1; }
+.table-wrap { overflow-x: auto; margin: .6rem 0; }
+table { border-collapse: collapse; min-width: 100%; text-align: left; background: #fff; font-size: .91rem; }
+th, td { padding: .55rem .65rem; border-bottom: 1px solid #d3dce8; vertical-align: top; }
+th { background: #e8eef6; }
+details { margin: .45rem 0; border-bottom: 1px solid #c4d0df; }
+summary { cursor: pointer; padding: .55rem 0; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow: auto; background: #fff; padding: .75rem; margin: 0 0 .6rem; }
+a { color: #124c80; }
+ul { padding-inline-start: 1.3rem; }

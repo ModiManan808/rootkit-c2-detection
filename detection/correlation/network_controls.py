@@ -7,9 +7,10 @@ from pathlib import Path
 
 from detection.adapters import suricata_adapter, zeek_adapter
 from detection.beacon_detector import MIN_INTERVALS, pcap_check_ins, read_csv, run as timing_detector
-from detection.capture_provenance import read_checksum_provenance
+from detection.capture_provenance import read_checksum_provenance, verify_checksum_copy
 from detection.detection_result import DetectionResult, DetectionStatus as Status, EvidenceOrigin, Tier
 from detection.run_manifest import artifact, fingerprint
+from detection.lab_network import LOOPBACK, lab_pair, reconcile_remote
 
 TOOLS = {"suricata": suricata_adapter, "zeek": zeek_adapter}
 LOGS = {"suricata": {"eve"}, "zeek": {"conn", "http", "notice"}}
@@ -131,6 +132,14 @@ def trial_result(tool, path, origin):
         facts["exit_code"] = trial.get("exit_code")
         if trial.get("tool") != tool or facts["label"] == "unknown":
             raise ValueError("Expected the selected tool and an explicit beacon or benign label.")
+        network = trial.get("network")
+        source, target = None, LOOPBACK
+        if network is not None:
+            if (not isinstance(network, dict) or label != "benign"
+                    or not isinstance(network.get("interface"), str) or not network["interface"].strip()):
+                raise ValueError("A distributed trial requires a benign label and capture interface.")
+            source, target = lab_pair(network.get("source"), network.get("target"))
+            facts["network"] = network
         files = {}
         facts["files"] = {}
         declared = sorted(trial_files(path, trial), key=lambda item: item[0] != "capture")
@@ -160,9 +169,15 @@ def trial_result(tool, path, origin):
         if capture is not None:
             original = capture
             capture = None
-            for endpoints, stamp in pcap_check_ins(original):
+            for endpoints, stamp in pcap_check_ins(original, target, source):
                 requests[endpoints].append(stamp)
-            if "listener" in files:
+            if network:
+                if "listener" not in files:
+                    raise ValueError("Distributed trial is missing the Kali listener CSV.")
+                reconcile_remote((stamp for stamps in requests.values() for stamp in stamps), files["listener"], source)
+                if "raw_capture" not in files:
+                    verify_checksum_copy(original, original)
+            elif "listener" in files:
                 observed = Counter()
                 for endpoints, stamps in requests.items():
                     observed[endpoints[0]] += len(stamps)
@@ -238,9 +253,13 @@ def trial_result(tool, path, origin):
     return result, capture
 
 
-def timing_result(capture, label, digest, cutoff, origin):
-    rows = timing_detector(capture, cutoff=cutoff)
+def timing_result(capture, label, digest, cutoff, origin, network=None):
+    rows = timing_detector(capture, cutoff=cutoff, **(
+        {"target": network["target"], "source": network["source"]} if network else {}
+    ))
     facts = dict(label=label, capture_sha256=digest, control=None, cutoff=cutoff)
+    if network:
+        facts["network"] = network
     if not rows or any(row.raw_output["intervals"] < MIN_INTERVALS or row.raw_output["relative_stdev"] is None for row in rows):
         status = Status.INCONCLUSIVE
         note = "Capture lacks eligible timing intervals."
@@ -282,6 +301,13 @@ def comparison(trials, cutoff, origin):
                 row.raw_output["control"] = None
             continue
         label = next(iter(labels[digest]))
+        networks = [row.raw_output.get("network") for row in rows]
+        if any(network != networks[0] for network in networks):
+            for row in rows:
+                row.status = Status.INCONCLUSIVE
+                row.notes = "The same capture was given conflicting network provenance."
+                row.raw_output["control"] = None
+            continue
         capture_origin = rows[0].evidence_origin
         sample = rows[0].raw_output.get("sample", label)
         for tool in sorted(TOOLS.keys() - {row.source for row in rows}):
@@ -289,7 +315,7 @@ def comparison(trials, cutoff, origin):
                                             dict(label=label, sample=sample, capture_sha256=digest), notes="No trial supplied.",
                                             evidence_origin=capture_origin))
         try:
-            timing = timing_result(capture, label, digest, cutoff, capture_origin)
+            timing = timing_result(capture, label, digest, cutoff, capture_origin, networks[0])
             timing.raw_output["sample"] = sample
             findings.append(timing)
         except (OSError, ValueError, OverflowError) as exc:

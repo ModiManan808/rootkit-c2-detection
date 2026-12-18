@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +22,7 @@ from detection.calibration import DEFAULT_CONFIG, read_config
 from detection.capture_provenance import CHECKSUM_OPERATION, verify_checksum_copy
 from detection.correlation.network_controls import trial_result
 from detection.detection_result import EvidenceOrigin
+from detection.lab_network import lab_pair, reconcile_remote
 from detection.run_manifest import fingerprint, write_json
 
 ARCHIVE = ROOT / "docs/evidence"
@@ -39,6 +41,10 @@ class Sample:
     error: str | None = None
     replay_pcap: Path | None = None
     normalization: Path | None = None
+    network: dict | None = None
+
+    def endpoints(self):
+        return {key: self.network[key] for key in ("source", "target")} if self.network else {}
 
 
 def archive_paths(label):
@@ -80,14 +86,14 @@ def preflight(tool, output, args):
     return info
 
 
-def reviewed_scope(tool, info, review):
+def reviewed_scope(tool, info, review, network=None):
     entry = review.get(tool)
     fallback = {"capability": "unknown", "signals": {}}
-    if not info["reason"] and isinstance(entry, dict) and entry.get("version") == info["version"] and all(
-        entry.get(key) == value for key, value in info["profile_hashes"].items()
-    ):
+    if (not info["reason"] and isinstance(entry, dict) and entry.get("version") == info["version"]
+            and all(entry.get(key) == value for key, value in info["profile_hashes"].items())
+            and (not network or entry.get("endpoints") == {key: network[key] for key in ("source", "target")})):
         return {key: entry.get(key) for key in ("capability", "signals", "coverage_note")}
-    reason = ("Review does not match this executable version or profile hashes." if entry
+    reason = ("Review does not match this executable, profile hashes or distributed endpoints." if entry
               else "No reviewed detection profile supplied. Alert coverage is unverified.")
     return dict(fallback, coverage_note=reason)
 
@@ -101,7 +107,9 @@ def capture_trial(output, tool, label, info, review, *, sample=None, timeout=TIM
     files = {}
     trial = dict(schema=1, tool=tool, label=sample.label, origin=sample.origin, sample=sample.name, version=info["version"],
                  collection="not-run", exit_code=None, reason=info["reason"], files=files,
-                 **reviewed_scope(tool, info, review))
+                 **reviewed_scope(tool, info, review, sample.network))
+    if sample.network:
+        trial["network"] = sample.network
 
     def register(role, path):
         files[role] = {"file": path.name, "sha256": fingerprint(path)}
@@ -170,6 +178,7 @@ def capture_trial(output, tool, label, info, review, *, sample=None, timeout=TIM
 
 
 def show_raw_logs(tool, manifest, files):
+    excerpts = {}
     sources = (("eve", ("flow", "http", "alert")),) if tool == "suricata" else (
         ("conn", ()), ("http", ()), ("notice", ()),
     )
@@ -195,12 +204,12 @@ def show_raw_logs(tool, manifest, files):
         print(f"Raw log excerpts from {manifest.parent / path.name}")
         for kind in events or (role,):
             raw = first.get(kind)
-            print(f"  {kind}: " + (
-                raw[:650] + (" …" if len(raw) > 650 else "") if raw else "no record in this log."
-            ))
+            excerpts[kind] = raw[:650] + (" …" if len(raw) > 650 else "") if raw else "no record in this log."
+            print(f"  {kind}: {excerpts[kind]}")
+    return excerpts
 
 
-def show_trial(tool, manifest):
+def show_trial(tool, manifest, emit=None):
     result, _ = trial_result(tool, manifest, EvidenceOrigin.ARCHIVED)
     facts = result.raw_output
     print(f"Execution {facts['collection']} (exit {facts['exit_code']}); "
@@ -220,30 +229,40 @@ def show_trial(tool, manifest):
     print(f"Detection verdict: {status_label(result.status.value)}. {result.notes}")
     if facts["control"]:
         print(f"Benign control: {facts['control']}.")
-    show_raw_logs(tool, manifest, facts.get("files", {}))
+    excerpts = show_raw_logs(tool, manifest, facts.get("files", {}))
     if diagnostics := facts.get("files", {}).get("diagnostics"):
         print(f"Engine diagnostics: {diagnostics}")
     print(f"Trial record: {manifest}")
+    if emit:
+        emit("tool", {"row": result.to_dict(), "excerpts": excerpts})
 
 
 def status_label(status):
     return "NOT APPLICABLE" if status == "n/a" else status.upper()
 
 
-def show_timing(sample, cutoff):
+def show_timing(sample, cutoff, emit=None):
+    def unavailable(reason):
+        presentation.result(reason, "INCONCLUSIVE")
+        if emit:
+            emit("timing", {"sample": sample.name, "notes": reason, "status": "inconclusive"})
+
     if sample.error:
-        presentation.result(sample.error, "INCONCLUSIVE")
+        unavailable(sample.error)
         return
     try:
-        rows = timing_detector(sample.pcap, cutoff=cutoff)
+        rows = timing_detector(sample.pcap, cutoff=cutoff, **sample.endpoints())
     except (OSError, ValueError) as exc:
-        presentation.result(str(exc), "INCONCLUSIVE")
+        unavailable(str(exc))
         return
     if not rows or any(row.raw_output["intervals"] < MIN_INTERVALS or row.raw_output["relative_stdev"] is None
                        for row in rows):
-        presentation.result(f"Insufficient timing evidence in {sample.name}.", "INCONCLUSIVE")
+        unavailable(f"Insufficient timing evidence in {sample.name}.")
         return
     presentation.timing_results(rows, cutoff, f"{sample.origin.title()} {sample.name.replace('-', ' ')} PCAP")
+    if emit:
+        for row in rows:
+            emit("timing", {"sample": sample.name, "cutoff": cutoff, **row.to_dict()})
     if sample.label == "benign":
         statuses = {row.status.value for row in rows}
         outcome = {"detected": "false positive", "missed": "expected negative"}
@@ -293,31 +312,53 @@ def normalize_capture(raw, binary):
     return derived, record
 
 
-def collect_live(output, name, *, health_checks, checksum_tool=None):
+def collect_live(output, name, *, health_checks, checksum_tool=None, network=None, emit=None):
     from scapy.error import Scapy_Exception
 
     directory = output / "captures" / name
     raw = directory / "traffic.pcap"
+    listener = directory / "checkins.csv"
     reason = None
     derived = record = None
+    if emit:
+        emit("sample", name)
     try:
+        if network:
+            presentation.pause(f"start the Kali listener for {name} and confirm it is ready")
         capture_file = ROOT / "module2-c2-beacon/capture_run.py"
         capture = runpy.run_path(str(capture_file))["capture"]
-        capture(directory, duration=0, benign=True, health_checks=health_checks, show_requests=True)
+        capture(directory, duration=0, benign=True, health_checks=health_checks, show_requests=True,
+                emit=emit, **(network or {}))
+        if network:
+            message = f"Stop the Kali listener and transfer its CSV to {listener}"
+            print(message, flush=True)
+            if emit:
+                emit("activity", message)
+            presentation.pause("confirm the Kali CSV has been transferred")
+            stamps = (stamp for _, stamp in pcap_check_ins(raw, network["target"], network["source"]))
+            reconcile_remote(stamps, listener, network["source"])
+            if not checksum_tool:
+                verify_checksum_copy(raw, raw)
         if checksum_tool:
             derived, record = normalize_capture(raw, checksum_tool)
-    except (OSError, RuntimeError, ValueError, Scapy_Exception, subprocess.SubprocessError) as exc:
+    except (OSError, RuntimeError, ValueError, HTTPException, Scapy_Exception, subprocess.SubprocessError) as exc:
         reason = f"{name} collection failed: {exc}"
         presentation.result(reason, "INCONCLUSIVE")
-    return Sample(name, "benign", "live", raw, directory / "checkins.csv", reason, derived, record)
+    return Sample(name, "benign", "live", raw, listener, reason, derived, record, network)
 
 
-def show_evidence(sample):
+def show_evidence(sample, emit=None):
+    snapshot = {"sample": sample.name, "origin": sample.origin, "label": sample.label,
+                "listener": None, "pcap": None, "issue": sample.error}
     try:
-        accepted = sum(map(len, read_csv(sample.listener).values()))
-        captured = sum(1 for _ in pcap_check_ins(sample.pcap))
+        if sample.pcap.is_file():
+            snapshot["pcap"] = sum(1 for _ in pcap_check_ins(sample.pcap, **sample.endpoints()))
+        if sample.listener.is_file():
+            snapshot["listener"] = sum(map(len, read_csv(sample.listener).values()))
+            snapshot["csv"] = sample.listener.read_text(encoding="utf-8")[:5000]
+        accepted, captured = snapshot["listener"], snapshot["pcap"]
         presentation.result(f"{sample.name.replace('-', ' ').capitalize()}: listener {accepted}, packet capture {captured}.",
-                            "INCONCLUSIVE" if accepted != captured or not captured else None)
+                            "INCONCLUSIVE" if sample.error or accepted != captured or not captured else None)
         print(f"  CSV {sample.listener}\n  PCAP {sample.pcap}")
         if sample.normalization:
             provenance = json.loads(sample.normalization.read_text(encoding="utf-8"))
@@ -325,6 +366,9 @@ def show_evidence(sample):
                   f"\n  Raw SHA-256 {provenance['raw_sha256']}\n  Replay SHA-256 {provenance['derived_sha256']}")
     except (OSError, ValueError, csv.Error) as exc:
         presentation.result(f"{sample.name}: {exc}", "INCONCLUSIVE")
+        snapshot["issue"] = str(exc)
+    if emit:
+        emit("evidence", snapshot)
 
 
 def run(args):
@@ -335,12 +379,22 @@ def run(args):
     if args.review and not args.review.is_file():
         raise ValueError(f"Review file is unavailable: {args.review}")
     capture_options = {}
+    network = None
+    if args.mode == "distributed":
+        source, target = lab_pair(args.source, args.endpoint)
+        network = dict(source=source, target=target, interface=args.interface)
+        capture_options["network"] = network
     if args.normalize_checksums:
         checksum_tool = shutil.which("tcprewrite")
         if not checksum_tool:
             raise ValueError("tcprewrite is unavailable on PATH. Install tcpreplay or choose unmodified raw replay.")
         capture_options["checksum_tool"] = str(Path(checksum_tool).resolve())
     output.mkdir(parents=True)
+    emit = presentation.observer(output) if args.observe else None
+    args.emit = emit
+    if emit:
+        emit("topology", network or {"mode": args.mode})
+        capture_options["emit"] = emit
     calibration = output / "calibration.json"
     write_json(calibration, read_config(DEFAULT_CONFIG))
     tools = {tool: preflight(tool, output, args) for tool in ("suricata", "zeek")}
@@ -352,15 +406,20 @@ def run(args):
 
     def stage(number, title, explanation):
         if number > 1 and not args.no_pause:
+            if emit:
+                emit("activity", f"Waiting for the presenter before step {number}")
             presentation.pause(f"continue to step {number}")
+        if emit:
+            emit("phase", {"title": title, "why": explanation})
+            emit("activity", title)
         presentation.phase(f"STEP {number} of 10 — {title}", explanation)
 
-    live = args.mode == "live"
+    live = args.mode != "archived"
     stage(1, "The research question",
           "A C2 beacon checks in with a command server for instructions. This demonstration evaluates existing controls.")
     if live:
         stage(2, "The live benign workloads",
-              "Both workloads are harmless localhost HTTP. Periodic health checks can resemble beacon timing. "
+              f"Both workloads use harmless {'host-only' if network else 'localhost'} HTTP. Periodic health checks can resemble beacon timing. "
               "Archived positive beacon evidence stays separate.")
     else:
         stage(2, "The saved laboratory evidence",
@@ -369,13 +428,13 @@ def run(args):
             for path in archive_paths(label):
                 print(f"{label.title()} — {path.name}: {'available' if path.is_file() else 'missing'}")
     stage(3, "What the two records tell us",
-          "The listener CSV counts accepted requests. The packet capture records the requests that crossed the loopback interface.")
+          "The listener CSV counts accepted requests. The packet capture records requests on the selected interface.")
     primary = collect_live(output, "health-checks", health_checks=True, **capture_options) if live else Sample(
         "beacon", "beacon", "archived", *archive_paths("beacon"))
     control = None if live else Sample("benign", "benign", "archived", *archive_paths("benign"))
-    show_evidence(primary)
+    show_evidence(primary, emit)
     if control:
-        show_evidence(control)
+        show_evidence(control, emit)
 
     manifests = []
     for number, tool, explanation in (
@@ -386,24 +445,26 @@ def run(args):
         timeout = args.suricata_timeout if tool == "suricata" else TIMEOUT
         path = capture_trial(output, tool, primary.label, tools[tool], review, sample=primary, timeout=timeout)
         manifests.append((tool, path))
-        show_trial(tool, path)
+        show_trial(tool, path, emit)
     stage(6, "The lab timing comparator",
           "The existing timing rule measures variation between requests and supplies a separate research result.")
     cutoff, context = presentation.load_setting(load_cutoff, calibration)
     print(f"Applied timing cutoff: {cutoff:.2%} ({context}).")
-    show_timing(primary, cutoff)
+    show_timing(primary, cutoff, emit)
     stage(7, "The irregular benign control",
           "We use the same tool profiles on a known benign capture. An attributed beacon classification here is a false positive.")
     if live:
         control = collect_live(output, "irregular-http", health_checks=False, **capture_options)
-        show_evidence(control)
+        show_evidence(control, emit)
     for tool, info in tools.items():
         print(NAMES[tool])
         timeout = args.suricata_timeout if tool == "suricata" else TIMEOUT
+        if emit:
+            emit("activity", f"Evaluating the irregular control with {NAMES[tool]}")
         path = capture_trial(output, tool, control.label, info, review, sample=control, timeout=timeout)
         manifests.append((tool, path))
-        show_trial(tool, path)
-    show_timing(control, cutoff)
+        show_trial(tool, path, emit)
+    show_timing(control, cutoff, emit)
     stage(8, "Execution, visibility and detection matrix",
           "The matrix separates execution, evidence checks, HTTP visibility, security records and verdicts. "
           "Both security tools use the same replay input. Timing uses the original PCAP.")
@@ -415,50 +476,73 @@ def run(args):
         raise KeyboardInterrupt
     matrix = analysis / "network-controls/comparison.json"
     if matrix.is_file():
-        show_matrix(json.loads(matrix.read_text(encoding="utf-8")))
+        rows = json.loads(matrix.read_text(encoding="utf-8"))
+        show_matrix(rows)
+        if emit:
+            emit("matrix", rows)
     else:
         presentation.result("The pipeline could not build the comparison matrix.", "INCONCLUSIVE")
     stage(9, "Detection gaps and limits",
-          "These short loopback samples share one HTTP request format. Review the profile scope, capture visibility and attribution before interpreting alert silence.")
+          "These short lab samples share one HTTP request format. Review the profile scope, capture visibility and attribution before interpreting alert silence.")
     print("A completed run can verify HTTP visibility and record zero security alerts while detection coverage remains unverified. "
           "An INCONCLUSIVE detection verdict does not by itself indicate an execution failure. "
           "NOT RUN means no trial executed. NOT APPLICABLE covers an out-of-scope profile or an expected benign negative.")
     stage(10, "Save the demonstration",
           "The comparison and raw evidence stay in this run directory. Word reports are optional.")
     if not matrix.is_file():
+        if emit:
+            emit("activity", "Demo stopped without a comparison matrix")
         return 1
     if args.reports:
         code = experiment.main(["report", str(output / "report"), "--from-run", str(analysis)])
         if code:
+            if emit:
+                emit("activity", "Word report generation failed")
             return code
         presentation.result(f"Word reports saved to {output / 'report/reports'}.")
     else:
         presentation.result(f"Comparison saved to {matrix}.")
+    if emit:
+        emit("activity", "Demo complete" if not (primary.error or control.error) else "Demo finished with inconclusive evidence")
     return 1 if live and (primary.error or control.error) else 0
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new demo evidence directory")
-    parser.add_argument("--mode", choices=("archived", "live"), default="archived")
+    parser.add_argument("--mode", choices=("archived", "live", "distributed"), default="archived")
+    parser.add_argument("--source", help="Ubuntu host-only IPv4 address")
+    parser.add_argument("--endpoint", help="Kali host-only IPv4 address")
+    parser.add_argument("--interface", help="Ubuntu capture interface")
     parser.add_argument("--no-pause", action="store_true")
     parser.add_argument("--reports", action="store_true", help="also generate the Word reports")
+    parser.add_argument("--observe", action="store_true", help="publish observations for the local dashboard")
     parser.add_argument("--suricata-timeout", type=float, default=300, metavar="SECONDS")
     parser.add_argument("--normalize-checksums", action="store_true", help="replay verified checksum copies of fresh benign PCAPs")
     parser.add_argument("--suricata-config", type=Path, default=Path("/etc/suricata/suricata.yaml"))
     parser.add_argument("--suricata-rules", type=Path, default=Path("/var/lib/suricata/rules/suricata.rules"))
     parser.add_argument("--review", type=Path, help="optional reviewed tool profiles and signal IDs")
+    args = None
     try:
         args = parser.parse_args(argv)
-        if args.normalize_checksums and args.mode != "live":
-            parser.error("--normalize-checksums requires --mode live")
+        if args.normalize_checksums and args.mode == "archived":
+            parser.error("--normalize-checksums is only for fresh benign captures")
+        if args.mode == "distributed":
+            if not all((args.source, args.endpoint, args.interface)) or args.no_pause:
+                parser.error("distributed mode requires --source, --endpoint, --interface and interactive CSV transfer")
+        elif any((args.source, args.endpoint, args.interface)):
+            parser.error("network address and interface options require --mode distributed")
         if not math.isfinite(args.suricata_timeout) or args.suricata_timeout <= 0:
             parser.error("--suricata-timeout must be a positive finite number")
         return run(args)
     except KeyboardInterrupt:
+        if getattr(args, "emit", None):
+            args.emit("activity", "Demo interrupted")
         print("Demonstration interrupted. Evidence already written remains in the output directory.", file=sys.stderr)
         return 130
     except (OSError, ValueError) as exc:
+        if getattr(args, "emit", None):
+            args.emit("activity", f"Demo stopped: {exc}")
         print(f"Demonstration could not finish: {exc}", file=sys.stderr)
         return 1
 

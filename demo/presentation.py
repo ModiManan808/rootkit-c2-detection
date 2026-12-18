@@ -1,8 +1,27 @@
 """Plain-language output shared by the presentation entry points."""
 
+import json
 import os
 import sys
 import warnings
+
+
+def observer(directory):
+    """Publish one small, atomically replaced JSON journal for a presentation."""
+    events = []
+    path = directory / "observer.json"
+    pending = path.with_suffix(".tmp")
+
+    def emit(kind, data):
+        events.append({"kind": kind, "data": data})
+        try:
+            with pending.open("w", encoding="utf-8") as stream:
+                json.dump(events, stream, allow_nan=False)
+            pending.replace(path)
+        except (OSError, ValueError) as exc:
+            print(f"Observer update unavailable: {exc}", file=sys.stderr)
+
+    return emit
 
 
 def phase(title, why, step=None):
