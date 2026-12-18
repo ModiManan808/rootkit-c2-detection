@@ -47,12 +47,18 @@ def result(message, status=None):
 
 
 def pause(next_step):
+    managed = os.environ.get("LAB_MANAGED_STAGE") == "1"
+    if managed:
+        print("LAB_PAUSE " + next_step, flush=True)
     try:
         input(f"\nPress Enter to {next_step}. ")
     except EOFError:
         print("\nContinuing because no terminal input is available.", flush=True)
     else:
         print(flush=True)
+    finally:
+        if managed:
+            print("LAB_RESUME", flush=True)
 
 
 def load_setting(loader, *args):

@@ -32,18 +32,18 @@ def read_csv(log_path: Path):
     return arrivals
 
 
-def check_in_packet(packet, target=LOOPBACK, source=None):
+def check_in_packet(packet, target=LOOPBACK, source=None, port=PORT):
     from scapy.layers.inet import IP, TCP
 
     if IP in packet and TCP in packet:
         ip, tcp = packet[IP], packet[TCP]
-        if (ip.dst == target and tcp.dport == PORT and (source is None or ip.src == source)
+        if (ip.dst == target and tcp.dport == port and (source is None or ip.src == source)
                 and bytes(tcp.payload).startswith(b"POST /check-in HTTP/1.")):
             return (ip.src, tcp.sport, ip.dst, tcp.dport), tcp.seq
     return None
 
 
-def pcap_check_ins(log_path: Path, target=LOOPBACK, source=None):
+def pcap_check_ins(log_path: Path, target=LOOPBACK, source=None, port=PORT):
     """Yield captured lab HTTP requests before computing any timing statistics."""
     try:
         from scapy.all import PcapReader, Scapy_Exception
@@ -55,7 +55,7 @@ def pcap_check_ins(log_path: Path, target=LOOPBACK, source=None):
         with log_path.open("rb") as capture, PcapReader(capture) as packets:
             for packet in packets:
                 # shortcut: request line must fit in its first segment, use TCP reassembly for broader captures
-                request = check_in_packet(packet, target, source)
+                request = check_in_packet(packet, target, source, port)
                 if request is not None and request not in seen:
                     seen.add(request)
                     yield request[0], float(packet.time)
@@ -63,16 +63,16 @@ def pcap_check_ins(log_path: Path, target=LOOPBACK, source=None):
         raise ValueError(f"invalid packet capture: {exc}") from exc
 
 
-def read_pcap(log_path: Path, target=LOOPBACK, source=None):
+def read_pcap(log_path: Path, target=LOOPBACK, source=None, port=PORT):
     arrivals = defaultdict(list)
-    for (client, _, _, _), timestamp in pcap_check_ins(log_path, target, source):
+    for (client, _, _, _), timestamp in pcap_check_ins(log_path, target, source, port):
         arrivals[client].append(datetime.fromtimestamp(timestamp, timezone.utc))
     return arrivals
 
 
-def timing_stats(log_path: str | Path, target=LOOPBACK, source=None):
+def timing_stats(log_path: str | Path, target=LOOPBACK, source=None, port=PORT):
     path = Path(log_path)
-    arrivals = read_pcap(path, target, source) if path.suffix.lower() in {".pcap", ".pcapng"} else read_csv(path)
+    arrivals = read_pcap(path, target, source, port) if path.suffix.lower() in {".pcap", ".pcapng"} else read_csv(path)
 
     for source, timestamps in sorted(arrivals.items()):
         timestamps.sort()
@@ -92,11 +92,11 @@ def load_cutoff(path: Path = DEFAULT_CONFIG) -> float:
     return float(setting(path, "beacon", "relative_stdev_cutoff", 0.40))
 
 
-def run(log_path: str | Path, *, cutoff: float | None = None, target=LOOPBACK, source=None) -> list[DetectionResult]:
+def run(log_path: str | Path, *, cutoff: float | None = None, target=LOOPBACK, source=None, port=PORT) -> list[DetectionResult]:
     if cutoff is None:
         cutoff = load_cutoff()
     results = []
-    for stats in timing_stats(log_path, target, source):
+    for stats in timing_stats(log_path, target, source, port):
         relative_stdev = stats["relative_stdev"]
         if stats["intervals"] < MIN_INTERVALS:
             status = DetectionStatus.MISSED

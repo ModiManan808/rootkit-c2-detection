@@ -2,6 +2,9 @@
 
 import argparse
 import csv
+import os
+import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -12,13 +15,13 @@ from http.client import HTTPConnection
 from pathlib import Path
 from threading import Event
 
-from scapy.all import IP, TCP, AsyncSniffer, conf, resolve_iface, wrpcap
+from scapy.all import IP, TCP, AsyncSniffer, conf, resolve_iface, wrpcap, PcapReader
 
 MODULE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(MODULE_DIR.parent))
 
 from detection.beacon_detector import check_in_packet, pcap_check_ins, read_csv
-from detection.lab_network import LOOPBACK, PORT, lab_pair
+from detection.lab_network import HOST_ONLY, LOOPBACK, PORT, lab_pair
 
 IRREGULAR_GAPS = (0, 0.3, 0.2, 4, 0.4, 0.1, 3, 2, 0.2, 0.4, 4.5, 0.3, 3)
 HEALTH_CHECK_GAPS = (0,) + (2,) * 12
@@ -31,17 +34,17 @@ def listener_ready(path):
         return log.readline().strip() == "timestamp,source"
 
 
-def capture_drain(expected, target=LOOPBACK, source=None):
+def capture_drain(expected, target=LOOPBACK, source=None, port=PORT):
     requests, responses = set(), set()
     complete = Event()
 
     def observe(packet):
-        request = check_in_packet(packet, target, source)
+        request = check_in_packet(packet, target, source, port)
         if request is not None:
             requests.add(request[0])
         elif IP in packet and TCP in packet:
             ip, tcp = packet[IP], packet[TCP]
-            if (ip.src == target and tcp.sport == PORT and (source is None or ip.dst == source)
+            if (ip.src == target and tcp.sport == port and (source is None or ip.dst == source)
                     and bytes(tcp.payload).startswith(b"HTTP/1.0 204 ")):
                 responses.add((ip.dst, tcp.dport, ip.src, tcp.sport))
         if len(requests & responses) >= expected:
@@ -50,12 +53,12 @@ def capture_drain(expected, target=LOOPBACK, source=None):
     return complete, observe
 
 
-def benign_requests(gaps=IRREGULAR_GAPS, *, display_log=None, target=LOOPBACK, source=None, observe=None) -> int:
+def benign_requests(gaps=IRREGULAR_GAPS, *, display_log=None, target=LOOPBACK, source=None, observe=None, port=PORT, headers=None) -> int:
     for gap in gaps:
         time.sleep(gap)
-        with closing(HTTPConnection(target, PORT, timeout=5,
+        with closing(HTTPConnection(target, port, timeout=5,
                                     source_address=(source, 0) if source else None)) as connection:
-            connection.request("POST", "/check-in", b'{"event":"check-in"}', {"Content-Type": "application/json"})
+            connection.request("POST", "/check-in", b'{"event":"check-in"}', {"Content-Type": "application/json", **(headers or {})})
             with connection.getresponse() as response:
                 if response.status != 204:
                     raise RuntimeError(f"listener returned HTTP {response.status}")
@@ -101,14 +104,43 @@ def local_listener(output_dir, show_requests):
                 print(f"Listener PID {listener.pid} stopped.", flush=True)
 
 
+@contextmanager
+def defensive_capture(interface, capture_filter, path):
+    binary = shutil.which("dumpcap")
+    if not binary:
+        raise ValueError("The capture-only dumpcap executable is unavailable.")
+    command = [binary, "-q", "-p", "-P", "-i", interface, "-f", capture_filter,
+               "-a", "duration:90", "-a", "filesize:4096", "-w", str(path)]
+    diagnostic = path.with_name("dumpcap.log")
+    with diagnostic.open("xb") as log, subprocess.Popen(command, stdout=log, stderr=log) as child:
+        try:
+            deadline = time.monotonic() + 10
+            while child.poll() is None and not path.is_file() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if child.poll() is not None or not path.is_file():
+                raise ValueError(f"Capture did not become ready. See {diagnostic}.")
+            yield
+        finally:
+            if child.poll() is None:
+                child.send_signal(signal.SIGINT)
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+        if child.returncode:
+            raise ValueError(f"Capture shutdown was incomplete. See {diagnostic}.")
+
+
 def capture(output_dir: Path, duration: int, benign: bool, *, demo: bool = False,
             health_checks: bool = False, show_requests: bool = False,
-            target=LOOPBACK, source=None, interface=None, emit=None) -> None:
+            target=LOOPBACK, source=None, interface=None, emit=None, port=PORT, subnet=HOST_ONLY,
+            headers=None, use_dumpcap=False) -> None:
     distributed = target != LOOPBACK or source is not None or interface is not None
     if (health_checks or distributed) and not benign:
         raise ValueError("Health checks and distributed capture require the benign path.")
     if distributed:
-        source, target = lab_pair(source, target)
+        source, target = lab_pair(source, target, subnet)
         if not interface:
             raise ValueError("Select the Ubuntu host-only capture interface.")
         if source not in resolve_iface(interface).ips.get(4, []):
@@ -116,11 +148,30 @@ def capture(output_dir: Path, duration: int, benign: bool, *, demo: bool = False
     output_dir.mkdir(parents=True, exist_ok=False)
     capture_path = output_dir / "traffic.pcap"
     gaps = HEALTH_CHECK_GAPS if health_checks else IRREGULAR_GAPS
-    drained, observe_packet = capture_drain(len(gaps), target, source)
+    drained, observe_packet = capture_drain(len(gaps), target, source, port)
     ready = Event()
-    capture_filter = f"tcp and host {target} and port {PORT}"
+    capture_filter = f"tcp and host {target} and port {port}"
     if source:
         capture_filter += f" and host {source}"
+
+    if use_dumpcap:
+        if not distributed or os.name != "posix":
+            raise ValueError("Managed packet capture requires the Ubuntu distributed lab.")
+        with defensive_capture(interface, capture_filter, capture_path):
+            if emit:
+                emit("activity", "Capturing packets and sending benign HTTP requests")
+            acknowledged = benign_requests(gaps, target=target, source=source, port=port, headers=headers,
+                                            observe=(lambda row: emit("request", row)) if emit else None)
+            time.sleep(1)
+        if emit:
+            emit("activity", "Packet capture stopped")
+        with PcapReader(str(capture_path)) as packets:
+            for packet in packets:
+                observe_packet(packet)
+        recorded = sum(1 for _ in pcap_check_ins(capture_path, target, source, port))
+        if not drained.is_set() or recorded != acknowledged:
+            raise ValueError(f"Managed capture did not reconcile: {recorded}/{acknowledged} requests or incomplete responses.")
+        return
 
     listener = nullcontext(None) if distributed else local_listener(output_dir, show_requests)
     with listener as csv_path, conf.L2listen(iface=interface or conf.loopback_name, filter=capture_filter) as socket:
@@ -133,7 +184,7 @@ def capture(output_dir: Path, duration: int, benign: bool, *, demo: bool = False
                 emit("activity", "Capturing packets and sending benign HTTP requests")
             if benign:
                 acknowledged = benign_requests(gaps, display_log=csv_path if show_requests else None,
-                                                target=target, source=source,
+                                                target=target, source=source, port=port, headers=headers,
                                                 observe=(lambda row: emit("request", row)) if emit else None)
                 drained.wait(5)
                 if not demo:
@@ -156,7 +207,7 @@ def capture(output_dir: Path, duration: int, benign: bool, *, demo: bool = False
         if not packets:
             raise RuntimeError("capture contained no packets")
         if benign:
-            observed = Counter(endpoint[0] for endpoint, _ in pcap_check_ins(capture_path, target, source))
+            observed = Counter(endpoint[0] for endpoint, _ in pcap_check_ins(capture_path, target, source, port))
             logged = ({client: len(stamps) for client, stamps in read_csv(csv_path).items()}
                       if csv_path else {source: len(gaps)})
             if not drained.is_set() or observed != logged or sum(observed.values()) != acknowledged:

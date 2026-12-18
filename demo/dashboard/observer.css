@@ -25,3 +25,13 @@ summary { cursor: pointer; padding: .55rem 0; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow: auto; background: #fff; padding: .75rem; margin: 0 0 .6rem; }
 a { color: #124c80; }
 ul { padding-inline-start: 1.3rem; }
+[hidden] { display: none !important; }
+button:disabled { color: #526179; opacity: .65; cursor: default; }
+form, .actions { margin: .75rem 0; }
+input, select { font: inherit; padding: .45rem; border: 1px solid #97a9be; border-radius: .25rem; background: #fff; max-width: 100%; }
+label { display: inline-block; font-weight: 600; }
+#setting-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: .7rem; margin-bottom: .9rem; }
+#setting-fields label { display: grid; gap: .25rem; }
+#setting-fields input[type="checkbox"] { justify-self: start; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.compact-links { columns: 2 16rem; overflow-wrap: anywhere; }

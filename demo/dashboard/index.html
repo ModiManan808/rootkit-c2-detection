@@ -10,19 +10,43 @@
 <body>
   <header>
     <h1>Detection validation lab</h1>
-    <p>Observations, security findings, and supporting evidence</p>
   </header>
   <nav aria-label="Research modules">
-    <button type="button" aria-pressed="false" aria-controls="rootkit">Module 1 · Rootkit</button>
-    <button type="button" aria-pressed="true" aria-controls="network">Module 2 · Network</button>
-    <button type="button" aria-pressed="false" aria-controls="reports">Module 3 · Reports</button>
+    <button type="button" aria-pressed="false" aria-controls="overview" class="manager-only" hidden>Overview</button>
+    <button type="button" aria-pressed="false" aria-controls="rootkit">Module 1 · Kernel Detection Validation</button>
+    <button type="button" aria-pressed="true" aria-controls="network">Module 2 · Network Detection Validation</button>
+    <button type="button" aria-pressed="false" aria-controls="reports">Reports</button>
+    <button type="button" aria-pressed="false" aria-controls="settings" class="manager-only" hidden>Settings</button>
   </nav>
   <main>
     <p id="connection" role="status">Connecting to the local observer.</p>
+    <section id="overview" hidden aria-labelledby="overview-title">
+      <h2 id="overview-title">Experiment overview</h2>
+      <p id="lab-summary"></p>
+      <p id="readiness"></p>
+      <form id="new-run">
+        <label for="mode">Experiment type</label>
+        <select id="mode"></select>
+        <button type="submit">Create experiment</button>
+      </form>
+      <label for="history">Run history</label>
+      <select id="history"><option value="">Select a run</option></select>
+      <p id="job-status" role="status"></p>
+      <div class="actions">
+        <button type="button" data-action="start" disabled>Start selected run</button>
+        <button type="button" data-action="continue" disabled>Continue stage</button>
+        <button type="button" data-action="stop" disabled>Stop selected run</button>
+      </div>
+      <p id="action-message" role="status"></p>
+      <h3>Run evidence</h3>
+      <div id="managed-evidence"></div>
+    </section>
     <section id="rootkit" hidden aria-labelledby="rootkit-title">
       <h2 id="rootkit-title">Rootkit detection validation</h2>
       <p>Archived laboratory evidence</p>
+      <p>Earlier Ubuntu trials recorded BCC compilation and Tracee CLI compatibility issues. Review the selected run for current diagnostics.</p>
       <div id="rootkit-evidence"></div>
+      <div id="kernel-run"></div>
     </section>
     <section id="network" aria-labelledby="network-title">
       <h2 id="network-title">Network detection validation</h2>
@@ -38,6 +62,17 @@
       <h3>Experimental limits</h3>
       <p>The positive beacon case comes from an archived loopback recording. Fresh workloads are benign controls. HTTP visibility measures parsing. Security claims require reviewed detector coverage and evidence tied to the lab transaction.</p>
       <div id="downloads"></div>
+      <button type="button" data-action="report" class="manager-only" hidden disabled>Generate selected run’s reports</button>
+      <p id="report-message" role="status"></p>
+    </section>
+    <section id="settings" hidden aria-labelledby="settings-title">
+      <h2 id="settings-title">Lab settings</h2>
+      <p>Settings apply to new experiments.</p>
+      <form id="lab-settings">
+        <div id="setting-fields"></div>
+        <button type="submit">Save settings</button>
+      </form>
+      <p id="setting-message" role="status"></p>
     </section>
   </main>
 </body>

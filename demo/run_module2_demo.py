@@ -4,12 +4,16 @@ import argparse
 import csv
 import json
 import math
+import signal
 import runpy
 import shutil
 import subprocess
 import sys
+from contextlib import closing
+from hashlib import sha256
+from uuid import uuid4
 from dataclasses import dataclass
-from http.client import HTTPException
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +26,7 @@ from detection.calibration import DEFAULT_CONFIG, read_config
 from detection.capture_provenance import CHECKSUM_OPERATION, verify_checksum_copy
 from detection.correlation.network_controls import trial_result
 from detection.detection_result import EvidenceOrigin
-from detection.lab_network import lab_pair, reconcile_remote
+from detection.lab_network import HOST_ONLY, PORT, evidence_key, lab_pair, reconcile_remote
 from detection.run_manifest import fingerprint, write_json
 
 ARCHIVE = ROOT / "docs/evidence"
@@ -44,7 +48,7 @@ class Sample:
     network: dict | None = None
 
     def endpoints(self):
-        return {key: self.network[key] for key in ("source", "target")} if self.network else {}
+        return {key: self.network[key] for key in ("source", "target", "port") if key in self.network} if self.network else {}
 
 
 def archive_paths(label):
@@ -89,9 +93,12 @@ def preflight(tool, output, args):
 def reviewed_scope(tool, info, review, network=None):
     entry = review.get(tool)
     fallback = {"capability": "unknown", "signals": {}}
+    endpoints = {key: network[key] for key in ("source", "target")} if network else None
+    if network and network.get("port", PORT) != PORT:
+        endpoints["port"] = network["port"]
     if (not info["reason"] and isinstance(entry, dict) and entry.get("version") == info["version"]
             and all(entry.get(key) == value for key, value in info["profile_hashes"].items())
-            and (not network or entry.get("endpoints") == {key: network[key] for key in ("source", "target")})):
+            and (not network or entry.get("endpoints") == endpoints)):
         return {key: entry.get(key) for key in ("capability", "signals", "coverage_note")}
     reason = ("Review does not match this executable, profile hashes or distributed endpoints." if entry
               else "No reviewed detection profile supplied. Alert coverage is unverified.")
@@ -126,6 +133,9 @@ def capture_trial(output, tool, label, info, review, *, sample=None, timeout=TIM
         if listener.is_file():
             listener_copy = Path(shutil.copyfile(listener, directory / "checkins.csv"))
             register("listener", listener_copy)
+            transfer = listener.with_name("listener-transfer.json")
+            if sample.network and transfer.is_file():
+                register("listener_transfer", Path(shutil.copyfile(transfer, directory / transfer.name)))
         if sample.error:
             trial.update(input_valid=False, reason=sample.error)
             return directory / "trial.json"
@@ -144,7 +154,14 @@ def capture_trial(output, tool, label, info, review, *, sample=None, timeout=TIM
             logs = {"eve": "eve.json"}
         else:
             command = [info["binary"], "-r", "capture.pcap", "LogAscii::use_json=T"]
+            if info.get("policy"):
+                policy = Path(shutil.copyfile(info["policy"], directory / "positive-control.zeek"))
+                register("policy", policy)
+                command.append(f"./{policy.name}")
             logs = {"conn": "conn.log", "http": "http.log", "notice": "notice.log"}
+            if info.get("audit_loaded"):
+                command.append("policy/misc/loaded-scripts")
+                logs["policy_inventory"] = "loaded_scripts.log"
         trial.update(collection="incomplete", command=command)
         diagnostics = directory / "engine.log"
         try:
@@ -312,7 +329,28 @@ def normalize_capture(raw, binary):
     return derived, record
 
 
-def collect_live(output, name, *, health_checks, checksum_tool=None, network=None, emit=None):
+def listener_evidence(network, run=None, sample=None):
+    path = "/ready"
+    if run is not None:
+        evidence_key(run, sample)
+        path = f"/evidence/{run}/{sample}"
+    with closing(HTTPConnection(network["target"], network.get("port", PORT), timeout=5,
+                                source_address=(network["source"], 0))) as connection:
+        connection.request("GET", path)
+        with connection.getresponse() as response:
+            if run is None and response.status == 204:
+                return None
+            if run is None or response.status != 200:
+                raise ValueError(f"Benign listener returned HTTP {response.status} for {path}.")
+            content = response.read(8193)
+            digest = sha256(content).hexdigest()
+            if len(content) > 8192 or response.getheader("X-Evidence-SHA256") != digest:
+                raise ValueError("Kali CSV size or digest could not be verified.")
+    return content, {"path": path, "sha256": digest, "run": run, "workload": sample, **network}
+
+
+def collect_live(output, name, *, health_checks, checksum_tool=None, network=None, emit=None,
+                 automatic=None, managed=False):
     from scapy.error import Scapy_Exception
 
     directory = output / "captures" / name
@@ -323,19 +361,29 @@ def collect_live(output, name, *, health_checks, checksum_tool=None, network=Non
     if emit:
         emit("sample", name)
     try:
-        if network:
+        headers = None
+        if automatic:
+            listener_evidence(network)
+            headers = {"X-Lab-Run": automatic, "X-Lab-Workload": name}
+        elif network:
             presentation.pause(f"start the Kali listener for {name} and confirm it is ready")
         capture_file = ROOT / "module2-c2-beacon/capture_run.py"
         capture = runpy.run_path(str(capture_file))["capture"]
         capture(directory, duration=0, benign=True, health_checks=health_checks, show_requests=True,
-                emit=emit, **(network or {}))
+                emit=emit, headers=headers, use_dumpcap=managed, **(network or {}))
         if network:
-            message = f"Stop the Kali listener and transfer its CSV to {listener}"
-            print(message, flush=True)
-            if emit:
-                emit("activity", message)
-            presentation.pause("confirm the Kali CSV has been transferred")
-            stamps = (stamp for _, stamp in pcap_check_ins(raw, network["target"], network["source"]))
+            if automatic:
+                content, provenance = listener_evidence(network, automatic, name)
+                with listener.open("xb") as stream:
+                    stream.write(content)
+                write_json(directory / "listener-transfer.json", provenance)
+            else:
+                message = f"Stop the Kali listener and transfer its CSV to {listener}"
+                print(message, flush=True)
+                if emit:
+                    emit("activity", message)
+                presentation.pause("confirm the Kali CSV has been transferred")
+            stamps = (stamp for _, stamp in pcap_check_ins(raw, network["target"], network["source"], network.get("port", PORT)))
             reconcile_remote(stamps, listener, network["source"])
             if not checksum_tool:
                 verify_checksum_copy(raw, raw)
@@ -381,9 +429,11 @@ def run(args):
     capture_options = {}
     network = None
     if args.mode == "distributed":
-        source, target = lab_pair(args.source, args.endpoint)
-        network = dict(source=source, target=target, interface=args.interface)
+        source, target = lab_pair(args.source, args.endpoint, args.subnet)
+        network = dict(source=source, target=target, interface=args.interface, port=args.port, subnet=args.subnet)
         capture_options["network"] = network
+        if args.automatic:
+            capture_options.update(automatic=uuid4().hex, managed=args.managed_capture)
     if args.normalize_checksums:
         checksum_tool = shutil.which("tcprewrite")
         if not checksum_tool:
@@ -514,6 +564,10 @@ def main(argv=None):
     parser.add_argument("--source", help="Ubuntu host-only IPv4 address")
     parser.add_argument("--endpoint", help="Kali host-only IPv4 address")
     parser.add_argument("--interface", help="Ubuntu capture interface")
+    parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument("--subnet", default=str(HOST_ONLY))
+    parser.add_argument("--automatic", action="store_true", help="retrieve evidence from the persistent listener")
+    parser.add_argument("--managed-capture", action="store_true", help="use the Ubuntu capture-only executable")
     parser.add_argument("--no-pause", action="store_true")
     parser.add_argument("--reports", action="store_true", help="also generate the Word reports")
     parser.add_argument("--observe", action="store_true", help="publish observations for the local dashboard")
@@ -528,10 +582,12 @@ def main(argv=None):
         if args.normalize_checksums and args.mode == "archived":
             parser.error("--normalize-checksums is only for fresh benign captures")
         if args.mode == "distributed":
-            if not all((args.source, args.endpoint, args.interface)) or args.no_pause:
-                parser.error("distributed mode requires --source, --endpoint, --interface and interactive CSV transfer")
-        elif any((args.source, args.endpoint, args.interface)):
+            if not all((args.source, args.endpoint, args.interface)) or (args.no_pause and not args.automatic):
+                parser.error("distributed mode requires --source, --endpoint, --interface and either manual pauses or --automatic")
+        elif any((args.source, args.endpoint, args.interface, args.automatic)):
             parser.error("network address and interface options require --mode distributed")
+        if not 1024 <= args.port <= 65535 or (args.managed_capture and not args.automatic):
+            parser.error("use an unprivileged port and enable --automatic for managed capture")
         if not math.isfinite(args.suricata_timeout) or args.suricata_timeout <= 0:
             parser.error("--suricata-timeout must be a positive finite number")
         return run(args)
@@ -548,4 +604,10 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupt)
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, interrupt)
     raise SystemExit(main())

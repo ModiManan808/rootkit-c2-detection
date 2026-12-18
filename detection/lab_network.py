@@ -1,26 +1,37 @@
 """Scope the distributed HTTP workload to the isolated teaching network."""
 
 from ipaddress import IPv4Address, IPv4Network
+import re
 
 LOOPBACK = "127.0.0.1"
 PORT = 8765
 HOST_ONLY = IPv4Network("192.168.206.0/24")
 
 
-def lab_host(value):
+def lab_host(value, network=HOST_ONLY):
+    network = IPv4Network(network)
+    if not any(network.subnet_of(IPv4Network(block)) for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+        raise ValueError("Select a private host-only IPv4 subnet.")
     if not isinstance(value, str):
         raise ValueError(f"Expected a host address on {HOST_ONLY}.")
     address = IPv4Address(value)
-    if address not in HOST_ONLY or address in (HOST_ONLY.network_address, HOST_ONLY.broadcast_address):
-        raise ValueError(f"Expected a host address on {HOST_ONLY}.")
+    if address not in network or address in (network.network_address, network.broadcast_address):
+        raise ValueError(f"Expected a host address on {network}.")
     return str(address)
 
 
-def lab_pair(source, target):
-    source, target = lab_host(source), lab_host(target)
+def lab_pair(source, target, network=HOST_ONLY):
+    source, target = lab_host(source, network), lab_host(target, network)
     if source == target:
         raise ValueError("Choose distinct Ubuntu and Kali addresses.")
     return source, target
+
+
+def evidence_key(run, sample):
+    if (not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run)
+            or sample not in ("health-checks", "irregular-http")):
+        raise ValueError("Invalid benign experiment or workload.")
+    return f"{run}-{sample}.csv"
 
 
 def reconcile_remote(requests, listener, source):

@@ -124,7 +124,7 @@ def network_control_section(document, findings):
             details.append(f"Profile scope {facts['coverage_note']}")
         if network := facts.get("network"):
             details.append(f"Ubuntu {network['source']} captured on {network['interface']}. "
-                           f"The Kali listener was at {network['target']}.")
+                           f"The Kali listener was at {network['target']}:{network.get('port', 8765)}.")
         if facts.get("attributed"):
             details.append(f"First attributed record {facts['attributed'][0]['line']}.")
         safe_paragraph(document, " ".join(details))

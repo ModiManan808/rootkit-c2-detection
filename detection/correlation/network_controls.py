@@ -10,7 +10,7 @@ from detection.beacon_detector import MIN_INTERVALS, pcap_check_ins, read_csv, r
 from detection.capture_provenance import read_checksum_provenance, verify_checksum_copy
 from detection.detection_result import DetectionResult, DetectionStatus as Status, EvidenceOrigin, Tier
 from detection.run_manifest import artifact, fingerprint
-from detection.lab_network import LOOPBACK, lab_pair, reconcile_remote
+from detection.lab_network import HOST_ONLY, LOOPBACK, PORT, evidence_key, lab_pair, reconcile_remote
 
 TOOLS = {"suricata": suricata_adapter, "zeek": zeek_adapter}
 LOGS = {"suricata": {"eve"}, "zeek": {"conn", "http", "notice"}}
@@ -35,7 +35,7 @@ def trial_files(path, trial):
         if (not isinstance(name, str) or not name or any(char in name for char in "/\\:")
                 or name.casefold() in used or role not in {
                     "capture", "listener", "configuration", "rules", "diagnostics", "eve", "conn", "http", "notice",
-                    "raw_capture", "normalization",
+                    "raw_capture", "normalization", "listener_transfer", "policy", "policy_inventory",
                 }):
             raise ValueError(f"Invalid or duplicate evidence filename or role: {name!r} ({role}).")
         used.add(name.casefold())
@@ -133,12 +133,15 @@ def trial_result(tool, path, origin):
         if trial.get("tool") != tool or facts["label"] == "unknown":
             raise ValueError("Expected the selected tool and an explicit beacon or benign label.")
         network = trial.get("network")
-        source, target = None, LOOPBACK
+        source, target, port = None, LOOPBACK, PORT
         if network is not None:
             if (not isinstance(network, dict) or label != "benign"
                     or not isinstance(network.get("interface"), str) or not network["interface"].strip()):
                 raise ValueError("A distributed trial requires a benign label and capture interface.")
-            source, target = lab_pair(network.get("source"), network.get("target"))
+            source, target = lab_pair(network.get("source"), network.get("target"), network.get("subnet", HOST_ONLY))
+            port = network.get("port", PORT)
+            if type(port) is not int or not 1024 <= port <= 65535:
+                raise ValueError("Invalid distributed listener port.")
             facts["network"] = network
         files = {}
         facts["files"] = {}
@@ -169,12 +172,21 @@ def trial_result(tool, path, origin):
         if capture is not None:
             original = capture
             capture = None
-            for endpoints, stamp in pcap_check_ins(original, target, source):
+            for endpoints, stamp in pcap_check_ins(original, target, source, port):
                 requests[endpoints].append(stamp)
             if network:
                 if "listener" not in files:
                     raise ValueError("Distributed trial is missing the Kali listener CSV.")
                 reconcile_remote((stamp for stamps in requests.values() for stamp in stamps), files["listener"], source)
+                if "listener_transfer" in files:
+                    transfer = json.loads(files["listener_transfer"].read_text(encoding="utf-8"))
+                    if not isinstance(transfer, dict):
+                        raise ValueError("Invalid Kali transfer record.")
+                    evidence_key(transfer.get("run"), transfer.get("workload"))
+                    if (transfer["workload"] != facts.get("sample")
+                            or transfer.get("sha256") != fingerprint(files["listener"])
+                            or any(transfer.get(key) != value for key, value in network.items())):
+                        raise ValueError("Kali listener transfer provenance does not match the trial.")
                 if "raw_capture" not in files:
                     verify_checksum_copy(original, original)
             elif "listener" in files:
@@ -255,7 +267,7 @@ def trial_result(tool, path, origin):
 
 def timing_result(capture, label, digest, cutoff, origin, network=None):
     rows = timing_detector(capture, cutoff=cutoff, **(
-        {"target": network["target"], "source": network["source"]} if network else {}
+        {"target": network["target"], "source": network["source"], "port": network.get("port", PORT)} if network else {}
     ))
     facts = dict(label=label, capture_sha256=digest, control=None, cutoff=cutoff)
     if network:

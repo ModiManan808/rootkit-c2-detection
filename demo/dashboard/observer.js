@@ -79,7 +79,7 @@ function showNetwork(events) {
     const from = node("span", topology.source ? `Ubuntu · ${topology.source} · ${topology.interface}` : "Local client");
     const arrow = node("span", "→ HTTP →");
     arrow.className = "arrow";
-    const to = node("span", topology.target ? `Kali · ${topology.target}:8765` : "Local listener · 127.0.0.1:8765");
+    const to = node("span", topology.target ? `Kali · ${topology.target}:${topology.port ?? 8765}` : "Local listener · 127.0.0.1:8765");
     endpoints.append(from, arrow, to);
   }
   const label = read("activity").at(-1) || "Waiting for a demo run.";
@@ -119,6 +119,7 @@ function showNetwork(events) {
   const matrix = read("matrix").at(-1) || tools.map(item => item.row);
   if (matrix.length) fragment.append(node("h3", "Control comparison"), comparison(matrix));
   const currentResults = byId("current-results");
+  currentResults.replaceChildren();
   if (matrix.length) currentResults.replaceChildren(node("h3", "Presented network results"), comparison(matrix));
   for (const { row, excerpts } of tools) {
     const findings = Object.entries(row.raw_output.logged_signals || {}).map(([id, n]) => `${id} (${n})`);
@@ -151,25 +152,167 @@ for (const button of document.querySelectorAll("nav button")) {
 
 let previous = "";
 let initialised = false;
+let model;
+let selection = "";
+let managedStarted = false;
+const modes = {
+  "network-preflight": "Network tool readiness", "network-archive": "Archived network validation",
+  "network-live": "Two-VM benign network run", "kernel-preflight": "Kernel tool readiness",
+  "kernel-archive": "Archived kernel evidence and reports", "kernel-observe": "Benign kernel observation",
+};
+const fields = {
+  source: "Ubuntu IP", endpoint: "Benign listener IP", interface: "Capture interface", subnet: "Host-only subnet",
+  port: "Listener port", evidence_dir: "Evidence subdirectory", suricata_config: "Suricata configuration",
+  suricata_rules: "Suricata rules", review: "Reviewed profile file", tracee: "Tracee mode",
+  normalize: "Verify a checksum-corrected replay copy",
+};
+
+function evidenceURL(name) {
+  return "/evidence?" + new URLSearchParams({ id: selection, name });
+}
+
+function renderManager(data) {
+  model = data;
+  if (!managedStarted) {
+    managedStarted = true;
+    for (const item of document.querySelectorAll(".manager-only")) item.hidden = false;
+    document.querySelector('[aria-controls="overview"]').click();
+    for (const key of data.modes) byId("mode").append(new Option(modes[key], key));
+    for (const [key, value] of Object.entries(data.settings)) {
+      const label = node("label", fields[key]);
+      let input = node("input");
+      if (key === "tracee") {
+        input = node("select");
+        for (const option of ["", "out-of-box", "tuned"]) input.append(new Option(option || "Disabled", option));
+      } else if (key === "normalize") {
+        input.type = "checkbox";
+        input.checked = value;
+      } else if (key === "port") {
+        input.type = "number";
+        input.min = 1024;
+        input.max = 65535;
+      }
+      input.name = key;
+      if (key !== "normalize") input.value = value;
+      label.append(input);
+      byId("setting-fields").append(label);
+    }
+  }
+  const config = data.settings;
+  byId("lab-summary").textContent = `Ubuntu ${config.source} through ${config.interface} → listener ${config.endpoint}:${config.port}`;
+  const readiness = Object.entries(data.readiness);
+  byId("readiness").textContent = readiness.length ? readiness.flatMap(([mode, tools]) =>
+    Object.entries(tools).filter(([name]) => name !== "preflight").map(([name, state]) => `${name}: ${state}`)).join(" · ")
+    : "No readiness results match the current lab settings.";
+  const history = byId("history");
+  history.replaceChildren(new Option("Select a run", ""));
+  for (const job of data.jobs) history.append(new Option(`${modes[job.mode]} · ${job.created.slice(0, 19)} UTC · ${job.state}`, job.id));
+  history.value = selection;
+  const job = data.selected;
+  const active = data.active === selection && !!job;
+  const artifacts = data.artifacts || [];
+  byId("job-status").textContent = job
+    ? `${modes[job.mode]} · ${job.state}${job.detail ? " · " + job.detail : ""}${job.exit == null ? "" : " · exit " + job.exit}`
+    : data.active ? "An experiment is running. Select it from history." : "No run selected.";
+  document.querySelector('[data-action="start"]').disabled = !!data.active || job?.state !== "created";
+  document.querySelector('[data-action="continue"]').disabled = !active || job.state !== "waiting";
+  document.querySelector('[data-action="stop"]').disabled = !active || !["running", "waiting"].includes(job.state);
+  document.querySelector('[data-action="report"]').disabled = !!data.active
+    || !["completed", "inconclusive"].includes(job?.state) || !artifacts.some(name => name.endsWith("/manifest.json"))
+    || job?.mode.endsWith("preflight") || artifacts.some(name => name.startsWith("report/"));
+  const links = node("ul");
+  links.className = "compact-links";
+  for (const name of artifacts) {
+    const item = node("li");
+    const link = node("a", name);
+    link.href = evidenceURL(name);
+    link.target = "_blank";
+    link.rel = "noopener";
+    item.append(link);
+    links.append(item);
+  }
+  byId("managed-evidence").replaceChildren(artifacts.length ? links : node("p", "No evidence files for this selection."));
+  const kernel = byId("kernel-run");
+  const open = [...kernel.querySelectorAll("details[open]")].map(item => item.dataset.label);
+  kernel.replaceChildren();
+  if (data.kernel && Object.keys(data.kernel).length) {
+    kernel.append(node("h3", "Selected kernel run"));
+    for (const [name, record] of Object.entries(data.kernel)) {
+      const item = detail(name, JSON.stringify(record, null, 2));
+      item.open = open.includes(name);
+      kernel.append(item);
+    }
+  }
+  return artifacts.filter(name => name.endsWith(".docx"));
+}
+
+async function action(action, values, messageId = "action-message") {
+  const message = byId(messageId);
+  message.textContent = "Submitting…";
+  try {
+    const response = await fetch("/action", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Lab-Token": model.token },
+      body: JSON.stringify({ action, ...values }),
+    });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error);
+    if (body.id && body.id !== selection) selectRun(body.id);
+    message.textContent = action === "settings" ? "Settings saved for new experiments." : "Action accepted.";
+  } catch (error) {
+    message.textContent = error.message;
+  }
+}
+function selectRun(id) {
+  selection = id;
+  previous = "";
+  for (const key of ["network-evidence", "current-results", "kernel-run", "managed-evidence", "downloads"]) {
+    byId(key).replaceChildren();
+  }
+  byId("job-status").textContent = "Loading selected run.";
+  byId("activity").textContent = "Loading selected run.";
+  for (const button of document.querySelectorAll("[data-action]")) button.disabled = true;
+}
+byId("new-run").addEventListener("submit", event => {
+  event.preventDefault();
+  action("create", { mode: byId("mode").value });
+});
+byId("history").addEventListener("change", event => {
+  selectRun(event.target.value);
+});
+for (const button of document.querySelectorAll("[data-action]")) {
+  button.addEventListener("click", () => action(button.dataset.action, { id: selection },
+    button.dataset.action === "report" ? "report-message" : "action-message"));
+}
+byId("lab-settings").addEventListener("submit", event => {
+  event.preventDefault();
+  const form = event.target;
+  const values = Object.fromEntries(new FormData(form));
+  values.port = Number(values.port);
+  values.normalize = form.elements.normalize.checked;
+  action("settings", { settings: values }, "setting-message");
+});
+
 async function poll() {
   try {
-    const response = await fetch("/state");
+    const selected = selection;
+    const response = await fetch("/state" + (selected ? "?" + new URLSearchParams({ id: selected }) : ""));
     if (!response.ok) throw new Error(response.status);
     const payload = await response.text();
     byId("connection").textContent = "";
-    if (payload !== previous) {
+    if (selected === selection && payload !== previous) {
       const data = JSON.parse(payload);
       if (!initialised) {
         renderArchive(data.archive);
         initialised = true;
       }
       showNetwork(data.events);
+      const reports = data.modes ? renderManager(data) : data.reports;
       const downloads = byId("downloads");
       downloads.replaceChildren(node("h3", "Word reports"));
-      if (!data.reports.length) downloads.append(node("p", "No reports have been generated for this run."));
-      else for (const name of data.reports) {
+      if (!reports.length) downloads.append(node("p", "No reports have been generated for this run."));
+      else for (const name of reports) {
         const link = node("a", name);
-        link.href = `/reports/${name}`;
+        link.href = data.modes ? evidenceURL(name) : `/reports/${name}`;
         const item = node("p");
         item.append(link);
         downloads.append(item);

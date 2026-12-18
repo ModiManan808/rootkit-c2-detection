@@ -23,8 +23,6 @@ def probe(binary, mode):
     info = {"mode": mode, "kernel": platform.release(), "version": None, "btf": None, "kallsyms": None}
     if platform.system() != "Linux":
         return info, "Tracee observation requires Linux."
-    if os.geteuid() != 0:
-        return info, "Tracee observation requires the VM's elevated privileges."
     binary = shutil.which(binary)
     if binary is None:
         return info, "Tracee executable unavailable."
@@ -49,6 +47,8 @@ def probe(binary, mode):
         return info, f"Tracee prerequisite check failed: {exc}"
     if not (info["btf"] and info["kallsyms"]):
         info["capability_note"] = "Kernel integrity event coverage is unverified with these BTF/kallsyms checks."
+    if os.geteuid() != 0:
+        return info, "Tracee observation requires the VM's elevated privileges."
     return info, None
 
 
