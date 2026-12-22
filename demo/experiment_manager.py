@@ -11,7 +11,8 @@ from pathlib import Path, PurePosixPath
 from threading import RLock, Thread
 from uuid import uuid4
 
-from demo.kernel_bridge import TRACEE_PROGRESS
+from demo.kernel_bridge import BASELINE_PROGRESS, TRACEE_PROGRESS
+from detection.baseline_live import TOOLS as BASELINE_TOOLS
 from detection.lab_network import lab_pair
 from detection.tracee_observe import tail
 
@@ -21,7 +22,7 @@ DEFAULTS = {
     "suricata_config": "/etc/suricata/suricata.yaml", "suricata_rules": "/var/lib/suricata/rules/suricata.rules",
     "review": "", "tracee": "out-of-box", "normalize": True,
 }
-MODES = ("network-preflight", "network-archive", "network-live", "kernel-preflight", "kernel-archive", "kernel-observe")
+MODES = ("network-preflight", "network-archive", "network-live", "kernel-preflight", "kernel-archive", "kernel-observe", "kernel-baseline")
 ACTIVE = {"running", "waiting", "stopping"}
 ARTIFACTS = {".docx", ".log", ".csv", ".json", ".jsonl", ".yaml", ".rules", ".pcap", ".txt", ".zeek"}
 
@@ -145,7 +146,10 @@ class Experiments:
                 raise ValueError("This experiment has no completed evidence manifest for reporting.")
             return pipeline + ["report", str(directory / "report"), "--from-run", str(source)]
         if mode.startswith("kernel-"):
-            kind = {"kernel-preflight": "preflight", "kernel-archive": "replay", "kernel-observe": "observe"}[mode]
+            kind = {"kernel-preflight": "preflight", "kernel-archive": "replay", "kernel-observe": "observe",
+                    "kernel-baseline": "observe-baseline"}[mode]
+            if mode == "kernel-baseline" and not self.kernel_helper:
+                raise ValueError("The full defensive baseline requires the installed restricted kernel helper.")
             if self.kernel_helper and kind != "replay":
                 return [sys.executable, "-u", "-m", "demo.kernel_bridge", "receive", kind, config["tracee"] or "none",
                         "--helper", str(self.kernel_helper), "--output", str(out)]
@@ -240,6 +244,18 @@ class Experiments:
                             or job["mode"].startswith("kernel-") and line.startswith("Kernel observation could not finish:")):
                         diagnostic = line.partition(":")[2].strip()
                     with self.lock:
+                        if job["mode"] == "kernel-baseline" and job["activity"] == "start":
+                            for marker in (BASELINE_PROGRESS, TRACEE_PROGRESS):
+                                if line.startswith(marker):
+                                    try:
+                                        snapshot = json.loads(line[len(marker):])
+                                    except ValueError:
+                                        break
+                                    if isinstance(snapshot, dict):
+                                        tool = snapshot.get("tool") if marker == BASELINE_PROGRESS else "tracee"
+                                        if tool in ("tracee", "bcc", *BASELINE_TOOLS):
+                                            save(directory / f"live-{tool}.json", snapshot)
+                                    break
                         if line.startswith("LAB_PAUSE ") and job["state"] == "running":
                             job.update(state="waiting", detail=line.removeprefix("LAB_PAUSE ").strip())
                             save(directory / "job.json", job)
@@ -304,6 +320,7 @@ class Experiments:
     def state(self, key=None):
         with self.lock:
             payload = {"token": self.token, "settings": self.config, "modes": MODES, "events": [],
+                       "kernel_helper_configured": self.kernel_helper is not None,
                        "active": self.active[0] if self.active else None,
                        "jobs": list(reversed(sorted((dict(job) for _, job in self.jobs.values()), key=lambda j: j["created"])))}
             checks = {}
@@ -332,10 +349,28 @@ class Experiments:
                         if record is not None:
                             kernel[name] = record
                 payload["kernel"] = kernel
-                if job["mode"] == "kernel-observe":
+                if job["mode"] in {"kernel-observe", "kernel-baseline"}:
                     lines = tail(directory / "runner.log", 32 * 1024).split(b"\n")[:-1]
                     marker = TRACEE_PROGRESS.encode("ascii")
-                    payload["kernel_console"] = b"\n".join(line for line in lines if not line.startswith(marker))[-4096:].decode("utf-8", errors="replace")
+                    markers = (marker, BASELINE_PROGRESS.encode("ascii"))
+                    payload["kernel_console"] = b"\n".join(line for line in lines if not line.startswith(markers))[-4096:].decode("utf-8", errors="replace")
+                    if job["mode"] == "kernel-baseline":
+                        payload["tracee_progress"] = read_available(directory / "live-tracee.json")
+                        bcc = read_available(directory / "live-bcc.json")
+                        if bcc is not None and "lifecycle/status.json" not in kernel:
+                            kernel["lifecycle/status.json"] = bcc
+                        payload["baseline_tools"] = {}
+                        for tool in BASELINE_TOOLS:
+                            location = f"output/baseline-tools/{tool}/status.json"
+                            snapshot = read_available(directory / f"live-{tool}.json") or {}
+                            if location in files:
+                                snapshot.update(read_available(directory / location) or {})
+                                snapshot["evidence"] = [name for name in files if name.startswith(f"output/baseline-tools/{tool}/")]
+                            if snapshot and snapshot.get("status") == "running" and job["state"] not in ACTIVE:
+                                snapshot.update(status="interrupted" if job["state"] == "interrupted" else "inconclusive",
+                                                reason="The helper stopped before final tool evidence arrived.")
+                            if snapshot:
+                                payload["baseline_tools"][tool] = snapshot
                     for line in reversed(lines):
                         if line.startswith(marker):
                             try:

@@ -67,3 +67,36 @@ Pass an existing finalized `analyze` run produced by the [lifecycle import workf
 ```
 
 Open **Kernel → Imported lifecycle evidence**. Match candidate identity, timestamps, corroboration and provenance to the source run. An invalid journal or unresolved candidate remains inconclusive. The preview shows up to 30 records per technique. Imported scanner reports remain available through the existing reporting workflow.
+
+## Phase A.2 full defensive baseline acceptance
+
+The author verified Phase A on Ubuntu with matching Tracee and process-runner PID `122942`, measured Tracee duration `19.5 s`, and current evidence and diagnostics. The three baseline tools did not run in that trial. Custom BCC still failed to compile, and Tracee signature readiness was unverified.
+
+Install the distribution packages if they are missing. Check the audit daemon and the existing `module_load` rule.
+
+```sh
+sudo apt install auditd chkrootkit rkhunter
+systemctl is-active auditd
+sudo auditctl -l
+```
+
+The dashboard queries the recorded `module_load` key through `ausearch`. It does not install rules, start services or exercise specimens. Review the installed scanner configurations on the isolated VM before authorizing the full scans. Rkhunter runs its complete check with normal output, a run-local logfile and mail-on-warning disabled. It does not update its database or properties. [Audit query behavior](https://manpages.ubuntu.com/manpages/noble/man8/ausearch.8.html) · [Rkhunter options](https://manpages.ubuntu.com/manpages/noble/man8/rkhunter.8.html)
+
+Refresh the administrator-owned helper using the [restricted installation procedure](experiment-dashboard.md#optional-ubuntu-kernel-collector). Grant a separate exact sudoers entry with `visudo`. Replace `YOUR_UBUNTU_USER` with the dashboard account. This entry authorizes the out-of-box Tracee variant only. The existing permissions for the short sensor check remain in place.
+
+```sudoers
+YOUR_UBUNTU_USER ALL=(root) NOPASSWD: /usr/bin/python3 -I /opt/detection-lab/demo/kernel_bridge.py collect observe-baseline out-of-box
+```
+
+As the regular dashboard account, set Tracee mode to **out-of-box** and run:
+
+```sh
+.venv/bin/python demo/dashboard.py runs/m1-baseline-acceptance --manage \
+  --kernel-helper /opt/detection-lab/demo/kernel_bridge.py
+```
+
+1. Open **Kernel → Live benign observation**, select **Include full defensive scans**, and start. Observe real status and elapsed time in all four tool cards. The scan continues for its actual duration. Use a separate run to check the short sensor-only path.
+2. Confirm the audit query follows the recorded benign sensor window, expressed in UTC at `ausearch`'s second resolution. No audit matches can be inconclusive. A running audit daemon does not prove that an applicable rule covered the event.
+3. Open each completed or failed tool's logs under `output/baseline-tools/<tool>/` in **Lab Tools → Run artifacts**. Check `status.json`, stdout, stderr, and Rkhunter's run-local scanner log where present. Match the tool record's run ID to `output/manifest.json`. Rkhunter exit `1` can mean warnings or errors and is inconclusive. Host observations do not receive technique-specific detection credit.
+4. Start a second full baseline run and stop it while a scanner is active. Verify the interrupted state, retained partial evidence, and that the managed scan and its children exit. If the final bundle is missing, use the runner log for the last observed state. The restricted helper's existing evidence transfer limit is 32 MiB.
+5. Confirm the custom BCC outcome and Tracee signature status remain separate. The previous Ubuntu results apply to Phase A. Actual Phase A.2 scan and cancellation acceptance remain pending.

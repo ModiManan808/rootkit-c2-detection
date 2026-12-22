@@ -19,7 +19,7 @@ from detection.correlation.lifecycle_evidence import import_journal
 from detection.correlation.network_controls import comparison as compare_network_controls, snapshot_trial
 from detection.detection_result import EvidenceOrigin
 from detection.experiment_analysis import baseline_observations, calibration_notes, network_observations
-from detection.run_manifest import Run, fingerprint, verified_run, write_json
+from detection.run_manifest import Run, fingerprint, utc, verified_run, write_json
 from ebpf import preflight, run_lifecycle
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -77,6 +77,7 @@ def preflight_experiment(run, args):
 
 
 def observe_experiment(run, args):
+    window_start = utc() if args.baseline_progress is not None else None
     run.data["configuration"].update(duration=args.duration, ready_timeout=args.ready_timeout,
                                      tracee=args.tracee, skip_bcc=args.skip_bcc)
     if not args.skip_bcc:
@@ -88,11 +89,17 @@ def observe_experiment(run, args):
             run.register("lifecycle", directory / "trial.jsonl")
             run.data["configuration"]["lifecycle_origin"] = "live"
         run.register("lifecycle-status", directory / "status.json")
+        if args.baseline_progress is not None:
+            args.baseline_progress({**status, "tool": "bcc"})
         if code == 130:
             raise KeyboardInterrupt
         verdict = {"telemetry-valid": "PASS", "not-run": "NOT RUN"}.get(status["status"], "INCONCLUSIVE")
         run.stage("lifecycle", verdict, status.get("reason"))
     optional_tracee(run, args)
+    if window_start is not None:
+        from detection import baseline_live
+
+        baseline_live.collect(run, (window_start, utc()), args.baseline_progress)
 
 
 def import_network(run, args):
@@ -412,9 +419,10 @@ def parse(argv):
     return args
 
 
-def main(argv, *, tracee_progress=None):
+def main(argv, *, tracee_progress=None, baseline_progress=None):
     args = parse(argv)
     args.tracee_progress = tracee_progress
+    args.baseline_progress = baseline_progress
     handlers = {"preflight": preflight_experiment, "observe": observe_experiment, "replay": replay_experiment,
                 "network": network_experiment, "analyze": analyze_experiment, "calibrate": calibration_experiment,
                 "report": report_experiment}

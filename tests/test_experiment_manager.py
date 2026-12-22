@@ -18,6 +18,20 @@ from demo.kernel_bridge import unpack
 
 
 class ExperimentManagerTests(unittest.TestCase):
+    def test_full_baseline_requires_its_fixed_restricted_helper_mode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            manager = Experiments(Path(folder), Path.cwd())
+            try:
+                key = manager.action({"action": "create", "mode": "kernel-baseline"})["id"]
+                with self.assertRaisesRegex(ValueError, "restricted kernel helper"):
+                    manager.action({"action": "start", "id": key})
+                manager.kernel_helper = Path("/opt/detection-lab/demo/kernel_bridge.py")
+                directory, job = manager.folder(key)
+                self.assertEqual(manager.command(directory, job)[2:7],
+                                 ["-m", "demo.kernel_bridge", "receive", "observe-baseline", "out-of-box"])
+            finally:
+                manager.close()
+
     def test_readiness_is_independent_of_execution_and_retains_reasons(self):
         checks = {"suricata": {"status": "READY FOR OBSERVATION"}, "zeek": {"status": "INCONCLUSIVE", "reason": "12/13"}}
         result = readiness_view(checks, "completed")

@@ -83,11 +83,19 @@ function evidenceColumn(title, lines, missing) {
 }
 
 const kernelToolNames = ["auditd", "Chkrootkit", "Rkhunter", "Tracee"];
+const kernelToolRoles = {
+  auditd: "Checks whether the configured audit rule logged module loads in the observation window.",
+  Chkrootkit: "Scans the host for known rootkit indicators. Warnings require review and attribution.",
+  Rkhunter: "Checks system files and known indicators. Its warnings provide host context.",
+  Tracee: "Records selected kernel events so the benign process can be independently observed.",
+};
+const liveKernel = job => job?.mode === "kernel-observe" || job?.mode === "kernel-baseline";
 
 function kernelTool(name, status, source, observation, duration, output) {
   const card = node("article");
   card.append(node("h3", name), node("strong", status), node("p", observation),
     node("small", source), node("small", duration));
+  card.append(node("p", kernelToolRoles[name]));
   if (output) card.append(detail(name + " output", output));
   return card;
 }
@@ -97,7 +105,7 @@ function renderKernel(data = lastData) {
   const source = byId("kernel-source").value;
   const process = technique === "process";
   const guide = archiveData.walkthroughs?.[technique];
-  const job = data?.selected?.mode === "kernel-observe" ? data.selected : null;
+  const job = liveKernel(data?.selected) ? data.selected : null;
   let subject = "", conventional = [], independent = [], messages = [];
   let status = "", comparisonText = "", elapsed = "Elapsed time unavailable";
   let bccStatus = "";
@@ -197,6 +205,27 @@ function renderKernel(data = lastData) {
     if (trial) messages.push(trial.lost_events == null ? "Tracee loss count unavailable." : "Tracee reported " + trial.lost_events + " lost events.");
     if (job && data.kernel_console) messages.push(data.kernel_console);
     if (progress?.diagnostics) messages.push(progress.diagnostics);
+    if (job?.mode === "kernel-baseline") {
+      for (const [index, key] of ["auditd", "chkrootkit", "rkhunter"].entries()) {
+        const current = data.baseline_tools?.[key];
+        if (!current) continue;
+        const name = kernelToolNames[index];
+        const label = current.status[0].toUpperCase() + current.status.slice(1).replaceAll("-", " ");
+        const duration = typeof current.elapsed === "number" ? `${current.elapsed.toFixed(1)} s measured` : "Duration unavailable";
+        const observations = [current.reason, current.indicators == null ? null : `${current.indicators} general indicators.`].filter(Boolean);
+        const window = current.observation_window?.join(" to ");
+        const output = [window ? `Audit query window (UTC) ${window}` : null, current.preview].filter(Boolean).join("\n");
+        const card = kernelTool(name, label, `${current.readiness}. Run ${current.run_id}`, observations.join(" ") || "Collecting host-level evidence.", duration, output);
+        for (const path of current.evidence || []) {
+          const link = node("a", path.split("/").at(-1));
+          link.href = evidenceURL(path);
+          card.append(link, document.createTextNode(" "));
+        }
+        tools[index] = card;
+        messages.push(`${current.ended_at || current.started_at || ""} ${name} · ${label} · ${duration}`);
+        if (current.preview) messages.push(current.preview);
+      }
+    }
   }
   byId("kernel-run").hidden = source !== "live";
   byId("rootkit-evidence").replaceChildren(...supporting);
@@ -451,7 +480,7 @@ function explain(job, active) {
 function refreshGuide() {
   const data = lastData;
   showNetwork(data, selection);
-  const kernel = data.selected?.mode === "kernel-observe" ? data.selected : null;
+  const kernel = liveKernel(data.selected) ? data.selected : null;
   const network = data.selected?.mode === networkMode ? data.selected : null;
   renderKernel(data);
   byId("network-status").textContent = data.modes ? explain(network, data.active) :
@@ -481,6 +510,7 @@ const modes = {
   "network-preflight": "Network tool readiness", "network-archive": "Archived network validation",
   "network-live": "Two-VM benign network run", "kernel-preflight": "Kernel tool readiness",
   "kernel-archive": "Archived kernel evidence and reports", "kernel-observe": "Benign kernel observation",
+  "kernel-baseline": "Benign observation with full defensive scans",
 };
 const fields = {
   source: "Ubuntu IP", endpoint: "Benign listener IP", interface: "Capture interface", subnet: "Host-only subnet",
@@ -495,6 +525,7 @@ function evidenceURL(name) {
 
 function renderManager(data) {
   model = data;
+  byId("baseline-choice").hidden = !data.kernel_helper_configured;
   if (!managedStarted) {
     managedStarted = true;
     byId("kernel-source").querySelector('[value="live"]').disabled = false;
@@ -598,7 +629,7 @@ function selectRun(id) {
   selection = id;
   previous = "";
   if (lastData) {
-    lastData = {...lastData, selected: undefined, events: [], kernel: undefined, tracee_progress: undefined, kernel_console: undefined};
+    lastData = {...lastData, selected: undefined, events: [], kernel: undefined, tracee_progress: undefined, kernel_console: undefined, baseline_tools: undefined};
     refreshGuide();
   }
   for (const key of ["network-evidence", "current-results", "kernel-run", "managed-evidence", "downloads"]) {
@@ -620,7 +651,7 @@ byId("history").addEventListener("change", event => {
     showView("network");
   }
   if (job?.mode.startsWith("kernel") && !job.mode.endsWith("preflight")) {
-    byId("kernel-source").value = job.mode === "kernel-observe" ? "live" : "archive";
+    byId("kernel-source").value = liveKernel(job) ? "live" : "archive";
     renderKernel();
     showView("rootkit");
   }
@@ -640,7 +671,7 @@ for (const button of document.querySelectorAll("[data-action]")) {
     message.textContent = command === "start" ? "Preparing the run…" : "Sending the request…";
     try {
       if (command === "start") {
-        const mode = scope === "kernel" ? "kernel-observe" : networkMode;
+        const mode = scope === "kernel" ? (byId("include-baseline").checked ? "kernel-baseline" : "kernel-observe") : networkMode;
         const existing = model.selected;
         const id = existing?.id === selection && existing.mode === mode && existing.state === "created"
           ? existing.id : (await sendAction("create", {mode})).id;

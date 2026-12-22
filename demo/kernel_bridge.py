@@ -10,12 +10,14 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path, PurePosixPath
+from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 TRACE_MODES = ("none", "out-of-box", "tuned")
 LIMIT = 32 * 1024 * 1024
 TRACEE_PROGRESS = "LAB_TRACEE_PROGRESS "
+BASELINE_PROGRESS = "LAB_BASELINE_PROGRESS "
 
 
 def installed_helper(path):
@@ -33,7 +35,7 @@ def evidence_name(name):
     path = PurePosixPath(name)
     return (not path.is_absolute() and ".." not in path.parts and "\\" not in name and ":" not in name
             and (name in {"manifest.json", "kernel-runner.log"}
-                 or (len(path.parts) > 1 and path.parts[0] in {"calibration", "lifecycle", "tracee"})))
+                 or (len(path.parts) > 1 and path.parts[0] in {"calibration", "lifecycle", "tracee", "baseline-tools"})))
 
 
 def unpack(archive, destination):
@@ -84,16 +86,17 @@ def collect(mode, tracee):
     from detection import experiment
 
     with tempfile.TemporaryDirectory(prefix="benign-kernel-") as folder:
-        target = Path(folder) / "run"
-        args = [mode, str(target)]
+        baseline = mode == "observe-baseline"
+        target = Path(folder) / (uuid4().hex if baseline else "run")
+        args = ["observe" if baseline else mode, str(target)]
         if tracee != "none":
             args += ["--tracee", tracee]
         # Reserve stdout for the evidence bundle and keep the actual elevated runner diagnostics with the run.
         diagnostic = Path(folder) / "kernel-runner.log"
         with os.fdopen(os.dup(1), "wb") as transport, os.fdopen(os.dup(2), "wb") as live, diagnostic.open("wb") as log:
-            def progress(snapshot):
+            def progress(marker, snapshot):
                 try:
-                    live.write((TRACEE_PROGRESS + json.dumps(snapshot) + "\n").encode("ascii"))
+                    live.write((marker + json.dumps(snapshot) + "\n").encode("ascii"))
                     live.flush()
                 except BrokenPipeError:
                     pass  # The evidence bundle still needs to close if the observer disconnects.
@@ -101,7 +104,11 @@ def collect(mode, tracee):
             sys.stdout.flush()
             os.dup2(log.fileno(), 1)
             os.dup2(log.fileno(), 2)
-            code = experiment.main(args, tracee_progress=progress if mode == "observe" else None)
+            code = experiment.main(
+                args,
+                tracee_progress=(lambda snapshot: progress(TRACEE_PROGRESS, snapshot)) if args[0] == "observe" else None,
+                baseline_progress=(lambda snapshot: progress(BASELINE_PROGRESS, snapshot)) if baseline else None,
+            )
             sys.stdout.flush()
             with ZipFile(transport, "w") as bundle:
                 bundle.write(diagnostic, "kernel-runner.log")
@@ -115,7 +122,7 @@ def collect(mode, tracee):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("collect", "receive"))
-    parser.add_argument("mode", choices=("preflight", "observe"))
+    parser.add_argument("mode", choices=("preflight", "observe", "observe-baseline"))
     parser.add_argument("tracee", choices=TRACE_MODES)
     parser.add_argument("--helper", type=Path)
     parser.add_argument("--output", type=Path)
