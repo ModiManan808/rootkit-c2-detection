@@ -47,6 +47,7 @@ main { padding-top: clamp(1.75rem, 4vw, 3.75rem); }
 .site-header nav { margin: 0; border: 0; gap: .2rem; }
 .site-header button { border: 0; background: transparent; border-radius: .3rem; }
 .site-header .brand { padding-inline-start: 0; font-weight: 750; letter-spacing: -.025em; }
+.site-header .lab-link { border: 1px solid #b9cbc0; }
 .site-header [aria-current="page"] { background: #e4eee5; color: #165743; }
 .hero { padding: clamp(1.25rem, 4vw, 3rem) 0 clamp(1.5rem, 4vw, 2.5rem); border-bottom: 1px solid #cdd9d1; }
 .hero h1 { max-width: 19ch; font-size: clamp(2.75rem, 7vw, 5.25rem); line-height: 1.03; }
@@ -73,6 +74,11 @@ button[aria-pressed="true"], .primary { background: #165743; color: #fff; border
 .evidence-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-top: 1.3rem; }
 .evidence-column { padding: .6rem 1rem; border-left: .2rem solid #b9cbc0; overflow-wrap: anywhere; background: #f7f9f5; }
 .evidence-column h3 { margin-top: 0; }
+#kernel-story .evidence-column p { font-size: 1.14rem; font-weight: 650; }
+.observation-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .6rem; list-style: none; padding: 0; }
+.observation-list li { display: grid; align-content: start; gap: .3rem; border-top: .2rem solid #709780; padding: .65rem .8rem; background: #edf3ec; }
+.observation-list li span { font-weight: 700; }
+.observation-list small { color: #40584d; }
 .network-layout { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 1rem; }
 .topology-panel, .stage-panel { padding: clamp(1rem, 2.6vw, 1.6rem); border: 1px solid #cdd9d1; border-radius: .5rem; background: #fff; }
 .topology { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: .5rem; }

@@ -45,8 +45,8 @@ suricata -V
 PATH="/opt/zeek/bin:$PATH" .venv/bin/python demo/dashboard.py runs/m3-stabilization --manage
 ```
 
-1. Open `http://127.0.0.1:8000` and confirm **Settings** use source `192.168.206.130`, endpoint `192.168.206.129`, interface `ens33`, port `8765` and checksum correction enabled.
-2. In **Runs → Readiness and technical run controls**, run **Network tool readiness**. Check its execution and each prerequisite status, archived HTTP visibility, and the separate harmless control outputs.
+1. Open `http://127.0.0.1:8000` and confirm **Lab Tools → Settings** uses source `192.168.206.130`, endpoint `192.168.206.129`, interface `ens33`, port `8765` and checksum correction enabled.
+2. In **Lab Tools → Readiness and technical run controls**, run **Network tool readiness**. Check its execution and each prerequisite status, archived HTTP visibility, and the separate harmless control outputs.
 3. In **Network → Live benign lab**, select **Start** and use **Continue** at each pause. Verify acknowledgment, listener and capture counts for both workloads. The standard run targets 13 requests per workload. Inspect `listener-transfer.json`, `normalization.json`, and both PCAPs. If a derived capture was needed, check it independently from the repository root before evaluating the engine comparison.
 
 ```sh
@@ -75,4 +75,4 @@ Run **Kernel tool readiness** and inspect its diagnostic JSON. Missing helper au
 
 Run **Benign kernel observation** only through the existing fixed collector. Inspect `lifecycle/status.json`, `lifecycle/monitor.stderr.log` and the journal. The `bcc-initialize` stage covers BCC compilation and initialization. Check compiler diagnostics before naming a compilation failure. The `attach` stage covers hook and buffer setup. Require `trial_ready` plus the valid, loss-free benign observation for a successful trial. The earlier BCC compatibility problem remains unresolved until this stage is exercised on the VM.
 
-Finally, open the **Kernel** archived walkthrough for each technique and compare its before, during and after evidence to the corresponding Word report. Use the run history to reselect each completed run and verify it opens the matching evidence and downloads. Shut down the dashboard and the Kali listener once evidence and manifests are saved.
+Finally, open **Kernel**, select each technique, and use **Start walkthrough** and **Continue** to compare the archived evidence to the corresponding Word report. Use the run history in **Lab Tools** to reselect completed runs and verify the matching evidence and downloads. Shut down the dashboard and the Kali listener once evidence and manifests are saved.
