@@ -154,6 +154,8 @@ def trial_result(tool, path, origin):
             facts["files"][role] = file.as_posix()
             if role == "configuration":
                 facts["configuration_sha256"] = digest
+            if role in ("rules", "policy", "policy_inventory"):
+                facts[f"{role}_sha256"] = digest
             if role == "capture":
                 facts["capture_sha256"] = digest
         if trial.get("input_valid") is False:
@@ -189,12 +191,16 @@ def trial_result(tool, path, origin):
                         raise ValueError("Kali listener transfer provenance does not match the trial.")
                 if "raw_capture" not in files:
                     verify_checksum_copy(original, original)
+                facts["listener_http"] = sum(map(len, requests.values()))
             elif "listener" in files:
                 observed = Counter()
                 for endpoints, stamps in requests.items():
                     observed[endpoints[0]] += len(stamps)
                 if observed != {ip: len(stamps) for ip, stamps in read_csv(files["listener"]).items()}:
                     raise ValueError("Listener and PCAP check-in counts differ by source.")
+                facts["listener_http"] = sum(observed.values())
+            facts["pcap_http"] = sum(map(len, requests.values()))
+            facts["http_endpoints"] = sorted({(client, server, port) for client, _, server, port in requests})
             capture = original
         if collection == "not-run":
             result.status = Status.NOT_RUN

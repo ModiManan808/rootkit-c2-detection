@@ -19,7 +19,7 @@ from detection.correlation.lifecycle_evidence import import_journal
 from detection.correlation.network_controls import comparison as compare_network_controls, snapshot_trial
 from detection.detection_result import EvidenceOrigin
 from detection.experiment_analysis import baseline_observations, calibration_notes, network_observations
-from detection.run_manifest import Run, verified_run, write_json
+from detection.run_manifest import Run, fingerprint, verified_run, write_json
 from ebpf import preflight, run_lifecycle
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -245,14 +245,16 @@ def calibration_experiment(run, args):
     run.stage("calibration", "PASS")
 
 
-def build_report(run, inputs, configuration):
+def build_report(run, inputs, configuration, *, source=None):
     network = {}
     baseline = {}
-    summary_notes = ["The primary verdicts use the historical lab archive, including the original 40% HTTP cutoff."]
+    notes = []
+    readiness_notes = []
+    missing_notes = []
     if "analysis" in inputs:
         analysis = json.loads(inputs["analysis"].read_text(encoding="utf-8"))
         network, baseline = analysis["network"], analysis["baseline"]
-        summary_notes.append(f"Declared origin of the supplied analysis inputs — {analysis['origin'].upper()}.")
+        notes.append(f"Declared origin of the selected analysis inputs — {analysis['origin'].upper()}.")
     kernel_notes = [f"{name} saved log — {row['status']}. {row['reason']}"
                     + (f" Tool indicators: {row['indicators']}." if "indicators" in row else "")
                     for name, row in baseline.items()]
@@ -269,11 +271,12 @@ def build_report(run, inputs, configuration):
         observed = json.loads(inputs["lifecycle-status"].read_text(encoding="utf-8"))
         kernel_notes.append(f"Managed lifecycle observation — {observed['status']}. {observed.get('reason') or ''} "
                             f"Record {inputs['lifecycle-status'].as_posix()}.")
+        readiness_notes.append("The managed lifecycle observation has its own prerequisite and startup diagnostics. "
+                               f"See {inputs['lifecycle-status'].as_posix()}.")
     network_notes = []
-    if network:
+    if network and (network["views"] or network["status"] != "NOT RUN"):
         network_notes.append(f"Supplied timing sample ({network['label']}) — {network['status']}. "
                              f"{network.get('reason') or network.get('control') or ''}")
-        network_notes.append(f"Applied timing cutoff — {configuration['network_cutoff']:.2%}.")
         for view, rows in network["views"].items():
             if view in inputs:
                 network_notes.append(f"{view.upper()} — {inputs[view].as_posix()}")
@@ -284,18 +287,34 @@ def build_report(run, inputs, configuration):
                 network_notes.append(f"{view.upper()} {facts['source']} — {row['status'].upper()}, "
                                      f"{facts['check_ins']} check-ins, mean gap {facts['mean_seconds']:.2f} s, "
                                      f"relative standard deviation {spread}. {row['notes']}.")
+    if not any(key in inputs for key in ("csv", "pcap")):
+        missing_notes.append("No standalone CSV or PCAP was supplied for selected-run timing analysis. "
+                             + ("The comparison table uses the captures bundled with the individual control trials."
+                                if "network-controls" in inputs else "The historical timing verdict remains in the archive section."))
+    if source and source["mode"] == "preflight":
+        for stage, result in source.get("stages", {}).items():
+            readiness_notes.append(f"{stage} — {result['status']}. {result.get('detail') or ''}")
+    elif "network-controls" in inputs:
+        readiness_notes.append("Separate network readiness and harmless positive-control runs were not supplied to this report. "
+                               "Execution and visibility of the selected comparison are recorded in the comparison table.")
+    if not readiness_notes and not any(key in inputs for key in ("tracee-benign", "lifecycle-status")):
+        readiness_notes.append("No separate tool readiness evidence was supplied to this report.")
     config = read_config(inputs["calibration"]) if "calibration" in inputs else {}
-    summary_notes.extend(calibration_notes(config))
-    kernel_notes.extend(note for note in summary_notes[1:] if note.startswith("Module"))
-    network_notes.extend(note for note in summary_notes[1:] if not note.startswith("Module"))
+    calibration = calibration_notes(config)
+    if "calibration" in inputs:
+        calibration.append(f"Applied configuration {inputs['calibration'].as_posix()}. "
+                           f"SHA-256 {fingerprint(inputs['calibration'])}.")
+    if "network_cutoff" in configuration:
+        calibration.append(f"Selected-run timing cutoff {configuration['network_cutoff']:.2%}. "
+                           "The historical HTTP verdict uses the archived 40% cutoff.")
     archived = {}
-    for key, source, filename in (
+    for key, archive_source, filename in (
         ("archive-transcript", ARCHIVE / "full_demo_transcript.log", "transcript.log"),
         ("archive-ebpf", ROOT / "ebpf/ground_truth_logs/ground_truth_run.log", "ebpf.log"),
         ("archive-csv", ARCHIVE / "beacon_pcap_checkins.csv", "beacon.csv"),
         ("archive-pcap", ARCHIVE / "beacon_pcap_run.pcap", "beacon.pcap"),
     ):
-        archived[key] = run.copy(key, inputs.get(key, source), f"archive/{filename}")
+        archived[key] = run.copy(key, inputs.get(key, archive_source), f"archive/{filename}")
     generator = runpy.run_path(str(ROOT / REPORT))["generate"]
     generator(
         run.root / "reports", archived["archive-transcript"], archived["archive-ebpf"], archived["archive-csv"],
@@ -305,9 +324,15 @@ def build_report(run, inputs, configuration):
         tracee_rows=tracee_inputs(inputs),
         network_comparison=json.loads(inputs["network-controls"].read_text(encoding="utf-8"))
         if "network-controls" in inputs else None,
+        archived_primary=True,
+        selected_network=network,
+        report_context={"report_id": run.data["id"], "run": source or run.data,
+                        "source": run.data.get("source_run")},
+        research_sections={"Tool readiness": readiness_notes, "Missing or unsupplied evidence": missing_notes,
+                           "Calibration provenance": calibration},
         research_notes={"rootkit_process_hiding": kernel_notes, "rootkit_module_hiding": kernel_notes,
-                        "http_beaconing": network_notes,
-                        "summary": list(dict.fromkeys(summary_notes + kernel_notes + network_notes))},
+                        "http_beaconing": notes + network_notes,
+                        "summary": list(dict.fromkeys(notes + kernel_notes + network_notes))},
     )
     run.stage("report", "PASS")
 
@@ -330,7 +355,7 @@ def report_experiment(run, args):
     run.data["source_run"] = {"id": data["id"], "mode": data["mode"],
                               "path": args.from_run.resolve().as_posix(), "manifest_sha256": digest}
     run.data["configuration"] = data["configuration"]
-    build_report(run, inputs, data["configuration"])
+    build_report(run, inputs, data["configuration"], source=data)
 
 
 def parse(argv):

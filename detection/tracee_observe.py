@@ -28,9 +28,18 @@ def probe(binary, mode):
         return info, "Tracee executable unavailable."
     info["binary"] = str(Path(binary).resolve())
     try:
-        version = subprocess.check_output([info["binary"], "--version"], text=True, stderr=subprocess.STDOUT, timeout=5)
+        info["version_command"] = "version"
+        try:
+            version = subprocess.check_output([info["binary"], "version"], text=True, stderr=subprocess.STDOUT, timeout=5)
+        except subprocess.CalledProcessError as exc:
+            if not re.search(r"(unknown command|unexpected argument|unrecognized argument)[^\n]*\bversion\b",
+                             exc.output or "", re.IGNORECASE):
+                raise
+            info["version_command"] = "--version"
+            version = subprocess.check_output([info["binary"], "--version"], text=True, stderr=subprocess.STDOUT, timeout=5)
         info["version_output"] = version.strip()
-        match = re.search(r"(?<![\w.])v?(\d+\.\d+\.\d+)(?![\w.+-])", version)
+        match = re.search(r"^\s*(?:tracee\s+)?(?:version[:\s]+)?v?(\d+\.\d+\.\d+)\s*$",
+                          version, re.IGNORECASE | re.MULTILINE)
         info["version"] = match[1] if match else None
         if info["version"] != VERSION:
             return info, f"Expected Tracee {VERSION}, got {version.strip()}."
@@ -44,7 +53,8 @@ def probe(binary, mode):
         with Path("/proc/kallsyms").open(encoding="ascii", errors="replace") as symbols:
             info["kallsyms"] = any(line.split()[0].strip("0") for line in symbols if line.strip())
     except (OSError, subprocess.SubprocessError) as exc:
-        return info, f"Tracee prerequisite check failed: {exc}"
+        output = getattr(exc, "output", None)
+        return info, f"Tracee prerequisite check failed: {exc}" + (f" — {output.strip()}" if output else "")
     if not (info["btf"] and info["kallsyms"]):
         info["capability_note"] = "Kernel integrity event coverage is unverified with these BTF/kallsyms checks."
     if os.geteuid() != 0:

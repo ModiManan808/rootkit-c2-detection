@@ -51,6 +51,19 @@ class GapReportTests(unittest.TestCase):
         finding = beacon_finding(EVIDENCE / "benign_http_run.pcap")
         self.assertEqual(finding.overall_status, DetectionStatus.MISSED)
 
+    def test_report_layout_contains_recorded_kernel_views_and_word_page_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run([sys.executable, "module3-reporting/generate_report.py", "--output-dir", directory],
+                           cwd=ROOT, check=True, capture_output=True)
+            document = Document(Path(directory) / "rootkit_process_hiding.docx")
+            before, during, after = [row.cells[1].text for row in document.tables[0].rows[1:]]
+            self.assertIn("is visible via ps", before)
+            self.assertIn("Process hidden from ps", during)
+            self.assertIn("terminated", after)
+            self.assertIn("[eBPF cross-view]", document.tables[1].rows[1].cells[1].text)
+            self.assertIn("w:tblHeader", document.tables[0].rows[0]._tr.xml)
+            self.assertIn('w:instr="PAGE"', document.sections[0].footer.paragraphs[0]._p.xml)
+
     def test_mismatched_capture_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "counts differ"):
             beacon_finding(EVIDENCE / "beacon_pcap_checkins.csv", EVIDENCE / "benign_http_run.pcap")

@@ -159,11 +159,13 @@ def capture(output_dir: Path, duration: int, benign: bool, *, demo: bool = False
             raise ValueError("Managed packet capture requires the Ubuntu distributed lab.")
         with defensive_capture(interface, capture_filter, capture_path):
             if emit:
+                emit("capture", "started")
                 emit("activity", "Capturing packets and sending benign HTTP requests")
             acknowledged = benign_requests(gaps, target=target, source=source, port=port, headers=headers,
                                             observe=(lambda row: emit("request", row)) if emit else None)
             time.sleep(1)
         if emit:
+            emit("capture", "stopped")
             emit("activity", "Packet capture stopped")
         with PcapReader(str(capture_path)) as packets:
             for packet in packets:
@@ -181,6 +183,7 @@ def capture(output_dir: Path, duration: int, benign: bool, *, demo: bool = False
             if not ready.wait(5):
                 raise RuntimeError("packet capture did not start")
             if emit:
+                emit("capture", "started")
                 emit("activity", "Capturing packets and sending benign HTTP requests")
             if benign:
                 acknowledged = benign_requests(gaps, display_log=csv_path if show_requests else None,
@@ -203,6 +206,7 @@ def capture(output_dir: Path, duration: int, benign: bool, *, demo: bool = False
             if packets:
                 wrpcap(str(capture_path), packets)
             if emit:
+                emit("capture", "stopped")
                 emit("activity", "Packet capture stopped")
         if not packets:
             raise RuntimeError("capture contained no packets")

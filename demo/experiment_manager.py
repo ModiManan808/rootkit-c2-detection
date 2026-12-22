@@ -42,6 +42,26 @@ def read_available(path):
         return None
 
 
+def readiness_view(data, state):
+    checks = {name: {"status": value["status"], "reason": value.get("reason") or value.get("detail")}
+              for name, value in (data.get("stages", data) if data else {}).items() if name != "preflight"}
+    ready = sum(check["status"] in {"PASS", "READY FOR OBSERVATION"} for check in checks.values())
+    execution = ("completed" if data and state == "inconclusive" else state)
+    if execution in {"failed", "interrupted"}:
+        summary = "Readiness unresolved"
+    elif execution != "completed":
+        summary = "Readiness not established"
+    elif checks and ready == len(checks):
+        summary = "All prerequisites ready"
+    elif ready:
+        summary = "Partial readiness"
+    elif checks:
+        summary = "Inconclusive readiness"
+    else:
+        summary = "Readiness not established"
+    return {"execution": execution, "summary": summary, "checks": checks}
+
+
 def settings(body):
     if not isinstance(body, dict) or body.keys() - DEFAULTS.keys():
         raise ValueError("Unknown settings.")
@@ -207,12 +227,15 @@ class Experiments:
             return {"id": key}
 
     def collect(self, directory, job, child):
+        diagnostic = None
         try:
             name = "report.log" if job["activity"] == "report" else "runner.log"
             with child.stdout, (directory / name).open("x", encoding="utf-8") as log:
                 for line in child.stdout:
                     log.write(line)
                     log.flush()
+                    if line.startswith("Demonstration could not finish:"):
+                        diagnostic = line.partition(":")[2].strip()
                     with self.lock:
                         if line.startswith("LAB_PAUSE ") and job["state"] == "running":
                             job.update(state="waiting", detail=line.removeprefix("LAB_PAUSE ").strip())
@@ -224,15 +247,22 @@ class Experiments:
         finally:
             child.stdin.close()
         with self.lock:
+            if job["activity"] == "report":
+                manifest = read_available(directory / "report/manifest.json")
+            else:
+                manifest = (read_available(directory / "output/manifest.json")
+                            or read_available(directory / "output/analysis/manifest.json"))
             if job["state"] == "stopping" or code in (130, -signal.SIGTERM, -signal.SIGINT):
                 state = "interrupted"
             elif code == 0:
                 state = "completed"
-            elif (directory / "output/manifest.json").is_file() or (directory / "output/analysis/manifest.json").is_file():
+            elif manifest and manifest.get("status") == "INCONCLUSIVE":
+                state = "inconclusive"
+            elif manifest and manifest.get("status") == "PASS" and job["mode"] == "network-live" and job["activity"] == "start":
                 state = "inconclusive"
             else:
                 state = "failed"
-            job.update(state=state, exit=code, finished=now(), detail=None)
+            job.update(state=state, exit=code, finished=now(), detail=diagnostic if state == "failed" else None)
             save(directory / "job.json", job)
             self.active = None
 
@@ -281,8 +311,7 @@ class Experiments:
                 directory, _ = self.folder(candidate["id"])
                 path = directory / "output" / ("readiness.json" if mode.startswith("network") else "manifest.json")
                 data = read_available(path)
-                if data is not None:
-                    checks[mode] = {name: value["status"] for name, value in (data.get("stages", data)).items()}
+                checks[mode] = readiness_view(data, candidate["state"])
             payload["readiness"] = checks
             if key is None:
                 return payload

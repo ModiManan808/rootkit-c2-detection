@@ -62,6 +62,11 @@ class TwoVmObserverTests(unittest.TestCase):
                         initial = json.load(stream)
                     self.assertEqual(initial["events"], [])
                     self.assertTrue(initial["archive"]["stages"]["After"])
+                    walkthroughs = initial["archive"]["walkthroughs"]
+                    self.assertTrue(walkthroughs["process"]["conventional"][0].startswith("ps -p"))
+                    self.assertTrue(walkthroughs["module"]["conventional"][0].startswith("lsmod"))
+                    self.assertTrue(walkthroughs["module"]["independent"])
+                    self.assertEqual(walkthroughs["process"]["after"], walkthroughs["module"]["after"])
                     emit = presentation.observer(run)
                     emit("activity", "Observing a benign trial")
                     emit("request", {"status": 204})

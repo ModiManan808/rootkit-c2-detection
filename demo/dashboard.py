@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from detection.correlation.saved_evidence import beacon_finding, rootkit_findings
+from detection.correlation.saved_evidence import beacon_finding, kernel_walkthrough, rootkit_findings
 from demo.experiment_manager import Experiments
 
 ARCHIVE = ROOT / "docs/evidence"
@@ -23,16 +23,11 @@ REPORTS = ("summary.docx", "rootkit_process_hiding.docx", "rootkit_module_hiding
 def archived():
     transcript = ARCHIVE / "full_demo_transcript.log"
     ebpf = ROOT / "ebpf/ground_truth_logs/ground_truth_run.log"
-    lines = re.sub(r"\x1b\[[0-9;]*m|\x00", "", transcript.read_text(encoding="utf-8")).splitlines()
-    stages = {}
-    for label, terms in {
-        "Before": ("is visible via ps", "Found a stale hide_module ("),
-        "During": ("Process hidden from ps.", "hide_module ABSENT.", "despite lsmod"),
-        "After": ("Modules unloaded, target process",),
-    }.items():
-        stages[label] = [line for line in lines if any(term in line for term in terms)]
+    findings = [row.to_dict() for row in rootkit_findings(transcript, ebpf)]
+    stages, walkthroughs = kernel_walkthrough(transcript, findings)
     return {
-        "rootkit": [row.to_dict() for row in rootkit_findings(transcript, ebpf)],
+        "rootkit": findings,
+        "walkthroughs": walkthroughs,
         "stages": stages,
         "logs": {name: (ARCHIVE / name).read_text(encoding="utf-8", errors="replace")[:2500]
                  for name in ("auditd_module_load.log", "rkhunter_full_scan.log")},

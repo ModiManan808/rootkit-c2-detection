@@ -2,13 +2,16 @@ import json
 import runpy
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
-from scapy.all import IP, TCP, PcapReader, wrpcap
+from scapy.all import Ether, IP, TCP, PcapReader, wrpcap
 
 from demo import run_module2_demo as demo
-from detection.capture_provenance import CHECKSUM_OPERATION, read_checksum_provenance, verify_checksum_copy
+from detection.capture_provenance import (
+    CHECKSUM_OPERATION, PCAP_ENVELOPE, read_checksum_provenance, verify_checksum_copy, verify_pcap_envelope,
+)
 from detection.correlation.network_controls import comparison, trial_result
 from detection.detection_result import DetectionStatus, EvidenceOrigin
 from detection.run_manifest import fingerprint
@@ -70,6 +73,46 @@ class Module2ValidityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "non-checksum bytes"):
             verify_checksum_copy(raw, replay)
         self.assertEqual(fingerprint(raw), before)
+
+    def test_tcprewrite_integration_preserves_microsecond_and_nanosecond_envelopes(self):
+        import subprocess
+
+        for nano in (False, True):
+            with self.subTest(nano=nano):
+                folder = self.root / str(nano)
+                folder.mkdir()
+                raw = folder / "raw.pcap"
+                frames = [
+                    Ether(src="02:00:00:00:00:01", dst="02:00:00:00:00:02") /
+                    IP(src="192.168.206.130", dst="192.168.206.129", chksum=1) /
+                    TCP(sport=21000 + i, dport=8765, chksum=1) / b"POST /check-in HTTP/1.1"
+                    for i in range(2)
+                ]
+                for i, frame in enumerate(frames):
+                    frame.time = Decimal("2099.023907109" if nano else "2099.023907") + i
+                    frame.wirelen = len(frame)
+                wrpcap(str(raw), frames, nano=nano, snaplen=262144)
+                raw_sha = fingerprint(raw)
+
+                def rewrite(command, **kwargs):
+                    if command[-1] == "--version":
+                        return subprocess.CompletedProcess(command, 0, "tcprewrite version 4.5.2", "")
+                    output = command[-1].split("=", 1)[1]
+                    for i, frame in enumerate(frames):
+                        frame.time = Decimal("2099.023907") + i
+                        del frame[IP].chksum
+                        del frame[TCP].chksum
+                    wrpcap(output, frames, nano=False, snaplen=65535)
+                    return subprocess.CompletedProcess(command, 0)
+
+                with patch.object(demo.subprocess, "run", side_effect=rewrite):
+                    corrected, provenance = demo.normalize_capture(raw, "fixture-tcprewrite")
+                verify_pcap_envelope(raw, corrected)
+                recorded = read_checksum_provenance(raw, corrected, provenance)
+                self.assertEqual(recorded["envelope"], PCAP_ENVELOPE)
+                self.assertEqual(recorded["raw_sha256"], raw_sha)
+                self.assertEqual(fingerprint(raw), raw_sha)
+                self.assertNotEqual(recorded["derived_sha256"], raw_sha)
 
     def test_replay_provenance_survives_import_and_timing_uses_raw(self):
         raw, replay, record, listener = self.make_replay_pair()

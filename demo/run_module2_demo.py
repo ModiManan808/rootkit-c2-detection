@@ -15,6 +15,7 @@ from uuid import uuid4
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -23,7 +24,9 @@ from demo import presentation
 from detection import experiment
 from detection.beacon_detector import MIN_INTERVALS, load_cutoff, pcap_check_ins, read_csv, run as timing_detector
 from detection.calibration import DEFAULT_CONFIG, read_config
-from detection.capture_provenance import CHECKSUM_OPERATION, verify_checksum_copy
+from detection.capture_provenance import (
+    CHECKSUM_OPERATION, PCAP_ENVELOPE, preserve_pcap_envelope, verify_checksum_copy, verify_pcap_envelope,
+)
 from detection.correlation.network_controls import trial_result
 from detection.detection_result import EvidenceOrigin
 from detection.lab_network import HOST_ONLY, PORT, evidence_key, lab_pair, reconcile_remote
@@ -317,14 +320,24 @@ def normalize_capture(raw, binary):
     if not version_text:
         raise ValueError("tcprewrite version output is empty.")
     raw_hash = fingerprint(raw)
-    command = [binary, "--fixcsum", f"--infile={raw.name}", f"--outfile={derived.name}"]
-    with raw.with_name("tcprewrite.log").open("xb") as log:
-        subprocess.run(command, cwd=raw.parent, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=60)
-    if fingerprint(raw) != raw_hash:
-        raise ValueError("Raw capture changed during checksum normalization.")
-    verify_checksum_copy(raw, derived)
+    if derived.exists():
+        raise ValueError("A corrected capture already exists for this run.")
+    with TemporaryDirectory(dir=raw.parent) as work:
+        rewritten = Path(work) / "rewritten.pcap"
+        candidate = Path(work) / "verified.pcap"
+        command = [binary, "--fixcsum", f"--infile={raw.name}", f"--outfile={rewritten.resolve()}"]
+        with raw.with_name("tcprewrite.log").open("xb") as log:
+            subprocess.run(command, cwd=raw.parent, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=60)
+        preserve_pcap_envelope(raw, rewritten, candidate)
+        verify_pcap_envelope(raw, candidate)
+        verify_checksum_copy(raw, candidate)
+        if fingerprint(raw) != raw_hash:
+            raise ValueError("Raw capture changed during checksum normalization.")
+        rewritten_sha256 = fingerprint(rewritten)
+        candidate.replace(derived)
     record = raw.with_name("normalization.json")
     write_json(record, dict(operation=CHECKSUM_OPERATION, version=version_text, command=command,
+                            envelope=PCAP_ENVELOPE, rewritten_sha256=rewritten_sha256,
                             raw_sha256=raw_hash, derived_sha256=fingerprint(derived)))
     return derived, record
 
@@ -416,6 +429,10 @@ def show_evidence(sample, emit=None):
         presentation.result(f"{sample.name}: {exc}", "INCONCLUSIVE")
         snapshot["issue"] = str(exc)
     if emit:
+        snapshot["reconciliation"] = (
+            "inconclusive" if snapshot["issue"] or not snapshot["pcap"] or snapshot["pcap"] != snapshot["listener"]
+            else "matched"
+        )
         emit("evidence", snapshot)
 
 
@@ -443,7 +460,7 @@ def run(args):
     emit = presentation.observer(output) if args.observe else None
     args.emit = emit
     if emit:
-        emit("topology", network or {"mode": args.mode})
+        emit("topology", {"mode": args.mode, **(network or {})})
         capture_options["emit"] = emit
     calibration = output / "calibration.json"
     write_json(calibration, read_config(DEFAULT_CONFIG))
@@ -455,12 +472,16 @@ def run(args):
             print("  " + ", ".join(f"{key}={value}" for key, value in info["profile_hashes"].items()))
 
     def stage(number, title, explanation):
+        phase = {"key": ("question", "sources", "collect", "suricata", "zeek", "timing",
+                         "control", "compare", "limits", "save")[number - 1],
+                 "title": title, "why": explanation}
         if number > 1 and not args.no_pause:
             if emit:
+                emit("next", phase)
                 emit("activity", f"Waiting for the presenter before step {number}")
             presentation.pause(f"continue to step {number}")
         if emit:
-            emit("phase", {"title": title, "why": explanation})
+            emit("phase", phase)
             emit("activity", title)
         presentation.phase(f"STEP {number} of 10 — {title}", explanation)
 
@@ -510,6 +531,8 @@ def run(args):
         print(NAMES[tool])
         timeout = args.suricata_timeout if tool == "suricata" else TIMEOUT
         if emit:
+            emit("phase", {"key": tool, "title": f"{NAMES[tool]} on the irregular control",
+                           "why": "Compare the control's observed HTTP traffic with the tool's security findings."})
             emit("activity", f"Evaluating the irregular control with {NAMES[tool]}")
         path = capture_trial(output, tool, control.label, info, review, sample=control, timeout=timeout)
         manifests.append((tool, path))

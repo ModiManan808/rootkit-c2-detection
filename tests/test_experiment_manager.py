@@ -13,11 +13,22 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from demo import dashboard, run_module2_demo, tool_readiness
-from demo.experiment_manager import Experiments, settings
+from demo.experiment_manager import Experiments, readiness_view, settings
 from demo.kernel_bridge import unpack
 
 
 class ExperimentManagerTests(unittest.TestCase):
+    def test_readiness_is_independent_of_execution_and_retains_reasons(self):
+        checks = {"suricata": {"status": "READY FOR OBSERVATION"}, "zeek": {"status": "INCONCLUSIVE", "reason": "12/13"}}
+        result = readiness_view(checks, "completed")
+        self.assertEqual((result["execution"], result["summary"]), ("completed", "Partial readiness"))
+        self.assertEqual(result["checks"]["zeek"]["reason"], "12/13")
+        self.assertEqual(readiness_view({"tracee": {"status": "NOT RUN"}}, "completed")["summary"], "Inconclusive readiness")
+        self.assertEqual(readiness_view(checks, "interrupted")["summary"], "Readiness unresolved")
+        self.assertEqual(readiness_view({"suricata": checks["suricata"]}, "running")["summary"],
+                         "Readiness not established")
+        self.assertEqual(readiness_view({"suricata": checks["suricata"]}, "completed")["summary"], "All prerequisites ready")
+
     def test_closed_configuration_and_command_surface(self):
         for value in ({"endpoint": "8.8.8.8"}, {"interface": "rpcap://host"}, {"evidence_dir": ".."},
                       {"suricata_config": "/etc/suricata/../../private.yaml"}, {"port": True}, {"command": "echo"}):

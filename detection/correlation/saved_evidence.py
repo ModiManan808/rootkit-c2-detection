@@ -9,6 +9,33 @@ from detection.detection_result import DetectionStatus, GapAnalysisEntry
 TOOLS = ("auditd", "chkrootkit", "rkhunter")
 
 
+def kernel_walkthrough(transcript_path: Path, findings):
+    """Present the recorded inventory views without inferring unrecorded stages."""
+    lines = re.sub(r"\x1b\[[0-9;]*m|\x00", "", transcript_path.read_text(encoding="utf-8")).splitlines()
+    stages = {
+        label: [line for line in lines if any(term in line for term in terms)]
+        for label, terms in {
+            "Before": ("is visible via ps", "Found a stale hide_module ("),
+            "During": ("Process hidden from ps.", "hide_module ABSENT.", "despite lsmod"),
+            "After": ("Modules unloaded, target process",),
+        }.items()
+    }
+    walkthroughs = {}
+    for kind, finding, before, conventional in zip(
+        ("process", "module"), findings, ("visible via ps", "stale hide_module"), ("ps -p", "lsmod"), strict=True,
+    ):
+        notes = finding["notes"].splitlines()
+        walkthroughs[kind] = {
+            "before": [line for line in stages["Before"] if before in line],
+            "conventional": [line for line in notes if line.startswith(conventional)],
+            "independent": [line for line in notes if line.startswith(("[eBPF cross-view]", "/proc/"))],
+            "after": stages["After"],
+            "tools": [line for line in notes if line.startswith(("auditd (", "chkrootkit (", "rkhunter (", "Related chkrootkit"))],
+            "finding": finding,
+        }
+    return stages, walkthroughs
+
+
 def rootkit_findings(transcript_path: Path, ground_truth_path: Path) -> list[GapAnalysisEntry]:
     transcript = re.sub(r"\x1b\[[0-9;]*m", "", transcript_path.read_text(encoding="utf-8")).replace("\x00", "")
     ground_truth = ground_truth_path.read_text(encoding="utf-8")

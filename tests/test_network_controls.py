@@ -194,9 +194,36 @@ class NetworkControlsTests(unittest.TestCase):
         self.assertEqual(len(list((report / "reports").glob("*.docx"))), 4)
         for name in ("summary.docx", "http_beaconing.docx"):
             document = Document(report / "reports" / name)
+            paragraphs = "\n".join(paragraph.text for paragraph in document.paragraphs)
+            for phrase in ("Tool readiness", "Missing or unsupplied evidence", "Calibration provenance",
+                           "The comparison table uses the captures bundled with the individual control trials."):
+                self.assertIn(phrase, paragraphs)
+            self.assertNotIn("Supplied timing sample (unknown)", paragraphs)
             comparison_table = document.tables[-1]
             text = " ".join(cell.text for row in comparison_table.rows for cell in row.cells)
             for phrase in ("Suricata", "Zeek", "Lab timing comparator", "false positive", "NOT RUN", "synthetic"):
                 self.assertIn(phrase, text)
         summary = Document(report / "reports/summary.docx")
         self.assertEqual([row.cells[2].text for row in summary.tables[0].rows[1:]], ["PARTIAL", "MISSED", "DETECTED"])
+
+    def test_word_figures_distinguish_partial_visibility_from_unavailable_execution(self):
+        suricata = self.fixture(label="benign", partial_visibility=True)
+        zeek = self.fixture("zeek", label="benign", listener=None, collection="incomplete", exit_code=2)
+        source, output = self.root / "benign-study", self.root / "reports-run"
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(experiment.main(["analyze", str(source), "--origin", "synthetic",
+                                              "--suricata-trial", str(suricata), "--zeek-trial", str(zeek)]), 1)
+            self.assertEqual(experiment.main(["report", str(output), "--from-run", str(source)]), 0)
+        self.assertEqual(verified_run(source)[0]["status"], "INCONCLUSIVE")
+        document = Document(output / "reports/http_beaconing.docx")
+        text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+        self.assertIn("Listener CSV  13 / 13", text)
+        self.assertIn("PCAP requests  13 / 13", text)
+        self.assertIn("PCAP requests  19 / 19", text)
+        self.assertIn("Suricata  12 / 13", text)
+        self.assertIn("Zeek  Unavailable", text)
+        self.assertNotIn("Zeek  0 / 13", text)
+        self.assertIn("Evidence run benign-study", text)
+        self.assertIn(verified_run(source)[2], text)
+        matrix = document.tables[-1]
+        self.assertEqual([matrix.rows[i].cells[3].text for i in (1, 2)], ["INCONCLUSIVE"] * 2)

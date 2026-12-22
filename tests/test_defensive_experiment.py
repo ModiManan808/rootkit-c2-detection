@@ -4,10 +4,11 @@ import io
 import json
 import os
 import platform
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, mock_open, patch
 
 from docx import Document
 
@@ -25,6 +26,40 @@ def counters(lost=0, errors=0):
 
 
 class TraceeObservationTests(unittest.TestCase):
+    def test_tracee_version_subcommand_and_supported_flag_fallback(self):
+        unknown = subprocess.CalledProcessError(1, ["tracee", "version"], 'unknown command "version"')
+        for outputs, expected in ((["Tracee version: v0.24.1"], ["version"]),
+                                  ([unknown, "tracee version 0.24.1"], ["version", "--version"])):
+            with (
+                self.subTest(expected=expected),
+                patch.object(tracee_observe.platform, "system", return_value="Linux"),
+                patch.object(tracee_observe.shutil, "which", return_value="tracee"),
+                patch.object(tracee_observe.os, "geteuid", return_value=1000, create=True),
+                patch.object(tracee_observe.os, "access", return_value=True),
+                patch("detection.tracee_observe.Path.open", mock_open(read_data="00000001 T sample\n")),
+                patch.object(tracee_observe.subprocess, "check_output", side_effect=outputs) as command,
+            ):
+                info, reason = tracee_observe.probe("tracee", "out-of-box")
+                self.assertEqual(info["version"], "0.24.1")
+                self.assertEqual([item.args[0][-1] for item in command.call_args_list], expected)
+                self.assertIn("elevated privileges", reason)
+
+    def test_tracee_version_probe_preserves_failed_command_and_rejects_unrelated_version_text(self):
+        for output, reason_fragment in (
+            (subprocess.CalledProcessError(1, ["tracee", "version"], "loader failed"), "loader failed"),
+            ("could not load dependency 0.24.1", "Expected Tracee"),
+        ):
+            with (
+                self.subTest(output=output),
+                patch.object(tracee_observe.platform, "system", return_value="Linux"),
+                patch.object(tracee_observe.shutil, "which", return_value="tracee"),
+                patch.object(tracee_observe.subprocess, "check_output", side_effect=[output]) as command,
+            ):
+                info, reason = tracee_observe.probe("tracee", "out-of-box")
+                self.assertIsNone(info["version"])
+                self.assertIn(reason_fragment, reason)
+                command.assert_called_once()
+
     def test_counter_integrity(self):
         self.assertEqual(tracee_observe.counter_delta(counters(), counters(2))["lostevents_total"], 2)
         self.assertIsNone(tracee_observe.counter_delta(counters(2), counters()))

@@ -36,10 +36,10 @@ PATH="/opt/zeek/bin:$PATH" .venv/bin/python demo/dashboard.py runs/dashboard --m
 ```
 
 1. Open **Settings**, confirm the addresses, interface, port, and installed profile files, then save. Start with checksum correction enabled for your virtual interface. Each trial retains the raw PCAP, corrected copy, command, tool version, and hashes. Both defensive engines keep their checksum validation enabled.
-2. In **Overview**, select **Network tool readiness**, create the run, and start it. Open its `readiness.json`, effective Suricata configuration, Zeek inventory and loaded scripts, and the separate positive-control logs. The benign listener and capture checks have their own states.
-3. Select **Two-VM benign network run**, create it, start it, and click **Continue stage** at each prompt. **Stop selected run** interrupts the runner. **Module 2** shows the selected run's actual observations and verdicts. The Overview lists its raw evidence and diagnostics.
-4. Select **Archived network validation** to present the archived positive beacon case. Select **Archived kernel evidence and reports** for the archived rootkit replay. Live benign outcomes use the current run's evidence. Archived observations remain labelled as such.
-5. Open **Reports** and generate the four Word reports for a selected completed evidence run. Download from that run's report list. Use **Run history** to review previous runs. The browser only exposes files inside the selected experiment directory.
+2. In **Runs → Readiness and technical run controls**, select **Network tool readiness**, create the run, and start it. Open its `readiness.json`, effective Suricata configuration, Zeek inventory and loaded scripts, and the separate positive-control logs. The benign listener and capture checks have their own states.
+3. In **Network**, choose **Live benign lab** and click **Start**. Use **Continue** at presenter prompts and **Stop** to interrupt the runner. The panel shows the configured topology and actual acknowledgements. It fills the CSV and PCAP counts as that workload's evidence arrives. Open **Requests, tool details and evidence** for recorded details.
+4. Choose **Archived positive beacon** in Network to replay the saved capture. In **Kernel**, select **Archived evidence** and use the Before, During and After steps to compare recorded views and defensive-tool findings. Choose **Live benign monitoring** explicitly for the restricted collector. The archived kernel walkthrough has navigation controls and starts no collector.
+5. Open **Reports** to review archived findings and the selected run. Generate the four Word reports for a completed evidence run and download them from its report list. **Runs → Run history** reopens past evidence. **Run artifacts** lists files inside the selected experiment directory.
 
 The readiness run replays the archived benign fixture under the existing Suricata rules and standalone Zeek policy. It preserves effective configuration, tool versions, rule hashes, and visibility and shutdown results. A separate Suricata rule and Zeek notice script intentionally identify the fixed lab HTTP request to verify each reporting channel. These readiness signals carry no detection credit in research experiments. Applicability in the real run still depends on a reviewed profile matching the installed configuration and the experiment endpoints. [Suricata command-line options](https://docs.suricata.io/en/suricata-8.0.3/command-line-options.html) · [Zeek loaded-script inventory](https://docs.zeek.org/en/v8.0.12/scripts/policy/misc/loaded-scripts.zeek.html)
 
@@ -73,6 +73,10 @@ PATH="/opt/zeek/bin:$PATH" .venv/bin/python demo/dashboard.py runs/dashboard --m
 
 ## Remaining acceptance run
 
+Phase 3.2 passed 102 Windows regression tests. Playwright exercised the archived walkthroughs, guided stage continuation, cancellation, a missing-profile failure, history selection, evidence expansion and report download. On Windows loopback, both fresh benign workloads matched 13 HTTP acknowledgements, 13 listener CSV rows and 13 captured requests each. Suricata and Zeek were unavailable in that environment. The local review screenshots are in `runs/phase32-review/`.
+
 On the actual VMs, confirm source and interface binding, the persistent listener transfer hash, per-workload 13/13 reconciliation, checksum-only derivation when used, and full HTTP visibility in each engine. Confirm the positive-control alert and notice separately. Verify live stop and cleanup through both the capture helper and the optional kernel collector. Record actual applicability and findings for the installed profiles before claiming detection coverage.
 
 The manual two-VM procedure and terminal observer remain available. [Manual two-VM guide](two-vm-setup.md)
+
+[Stabilization findings and exact Ubuntu–Kali acceptance steps](milestone-3-acceptance.md)

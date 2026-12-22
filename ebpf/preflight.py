@@ -42,6 +42,7 @@ def check():
     system, kernel = platform.system(), platform.release()
     errors = []
     result = {"system": system, "kernel": kernel, "python": SYSTEM_PYTHON, "errors": errors,
+              "collector_permissions": "unsupported", "tracepoint_status": "not checked",
               "scope": "Prerequisites only. Monitor compilation and attachment require a live trial."}
     if system != "Linux":
         errors.append("Live lifecycle monitoring requires an Ubuntu VM.")
@@ -54,8 +55,10 @@ def check():
             errors.append("Live lifecycle monitoring requires Ubuntu.")
     except OSError as exc:
         errors.append(f"Cannot identify the Linux distribution: {exc}")
-    if os.geteuid() != 0:
-        errors.append("Run the live lifecycle check with sudo inside the Ubuntu VM.")
+    elevated = os.geteuid() == 0
+    result["collector_permissions"] = "elevated" if elevated else "required"
+    if not elevated:
+        errors.append("Live lifecycle collection requires the restricted kernel collector or an administrator-run terminal trial.")
     headers = Path("/lib/modules") / kernel / "build/Makefile"
     result["kernel_headers"] = str(headers.parent)
     if not os.access(headers, os.R_OK):
@@ -74,8 +77,9 @@ def check():
         for root in TRACEFS_ROOTS
     }
     result["tracefs"] = next((root for root, absent in missing.items() if not absent), None)
+    result["tracepoint_status"] = "available" if result["tracefs"] else ("unavailable" if elevated else "unverified")
     if result["tracefs"] is None:
-        errors.append(f"Required tracepoints unavailable: {missing}")
+        errors.append(f"Required tracepoints {result['tracepoint_status']} for this account: {missing}")
 
     command = [
         SYSTEM_PYTHON, "-I", "-c",

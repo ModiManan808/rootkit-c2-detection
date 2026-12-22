@@ -31,13 +31,19 @@ class Module2DemoTests(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()) as screen,
             contextlib.redirect_stderr(io.StringIO()),
         ):
-            self.assertEqual(demo.main([str(output), "--reports"]), 0)
+            self.assertEqual(demo.main([str(output), "--reports", "--observe"]), 0)
         self.assertEqual(answer.call_count, 9)
         text = screen.getvalue()
         positions = [text.index(f"STEP {number} of 10") for number in range(1, 11)]
         self.assertEqual(positions, sorted(positions))
         self.assertIn("Suricata is unavailable on PATH", text)
         self.assertIn("Zeek is unavailable on PATH", text)
+        events = json.loads((output / "observer.json").read_text(encoding="utf-8"))
+        self.assertEqual(events[0]["data"]["mode"], "archived")
+        self.assertEqual([event["data"]["key"] for event in events if event["kind"] == "next"],
+                         ["sources", "collect", "suricata", "zeek", "timing", "control", "compare", "limits", "save"])
+        self.assertEqual([event["data"]["reconciliation"] for event in events if event["kind"] == "evidence"],
+                         ["matched", "matched"])
         matrix = json.loads((output / "analysis/network-controls/comparison.json").read_text())
         self.assertEqual(len(matrix), 6)
         self.assertEqual([r["status"] for r in matrix if r["source"] != "beacon_detector"], ["not run"] * 4)
@@ -68,6 +74,15 @@ class Module2DemoTests(unittest.TestCase):
         self.assertEqual({row["raw_output"]["label"] for row in matrix}, {"benign"})
         self.assertEqual({row["raw_output"]["sample"] for row in matrix}, {"health-checks", "irregular-http"})
         self.assertFalse((output / "report").exists())
+
+    def test_failed_sample_has_no_successful_reconciliation_event(self):
+        pcap, listener = demo.archive_paths("benign")
+        sample = demo.Sample("control", "benign", "live", pcap, listener, error="Capture validation failed.")
+        events = []
+        with contextlib.redirect_stdout(io.StringIO()):
+            demo.show_evidence(sample, lambda kind, data: events.append((kind, data)))
+        self.assertEqual(events[0][1]["reconciliation"], "inconclusive")
+        self.assertEqual(events[0][1]["listener"], events[0][1]["pcap"])
 
     def test_matrix_distinguishes_verified_visibility_from_unknown_detection(self):
         result = {"source": "zeek", "evidence_origin": "live", "status": "inconclusive",

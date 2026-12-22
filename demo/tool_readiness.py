@@ -110,6 +110,12 @@ def run(output, args):
                     and facts["collection_valid"] and facts["visible_http"] == observed["expected_http"]
                     and result["pipeline_positive"]["count"] > 0)
         result["status"] = "READY FOR OBSERVATION" if complete else "INCONCLUSIVE"
+        if not complete:
+            result["reason"] = (f"Configuration inventory exit {command_status.returncode}. "
+                                f"Profile HTTP visibility {observed['visible_http']}/{observed['expected_http']}. "
+                                f"Positive control {facts['visible_http']}/{facts['expected_http']} HTTP, "
+                                f"{result['pipeline_positive']['count']} matching security records. "
+                                f"{result['baseline']['notes']}")
     write_json(output / "readiness.json", results)
     for tool, result in results.items():
         print(f"{tool}: {result['status']}")

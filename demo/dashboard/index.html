@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -8,65 +8,138 @@
   <script defer src="/observer.js"></script>
 </head>
 <body>
-  <header>
-    <h1>Detection validation lab</h1>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header">
+    <button type="button" class="brand" data-view="home">Detection validation lab</button>
+    <nav aria-label="Lab navigation">
+      <button type="button" data-view="rootkit">Kernel</button>
+      <button type="button" data-view="network">Network</button>
+      <button type="button" data-view="reports">Reports</button>
+      <button type="button" data-view="overview" class="manager-only" hidden>Runs</button>
+      <button type="button" data-view="settings" class="manager-only" hidden>Settings</button>
+    </nav>
   </header>
-  <nav aria-label="Research modules">
-    <button type="button" aria-pressed="false" aria-controls="overview" class="manager-only" hidden>Overview</button>
-    <button type="button" aria-pressed="false" aria-controls="rootkit">Module 1 · Kernel Detection Validation</button>
-    <button type="button" aria-pressed="true" aria-controls="network">Module 2 · Network Detection Validation</button>
-    <button type="button" aria-pressed="false" aria-controls="reports">Reports</button>
-    <button type="button" aria-pressed="false" aria-controls="settings" class="manager-only" hidden>Settings</button>
-  </nav>
-  <main>
-    <p id="connection" role="status">Connecting to the local observer.</p>
-    <section id="overview" hidden aria-labelledby="overview-title">
-      <h2 id="overview-title">Experiment overview</h2>
-      <p id="lab-summary"></p>
-      <p id="readiness"></p>
-      <form id="new-run">
-        <label for="mode">Experiment type</label>
-        <select id="mode"></select>
-        <button type="submit">Create experiment</button>
-      </form>
-      <label for="history">Run history</label>
-      <select id="history"><option value="">Select a run</option></select>
-      <p id="job-status" role="status"></p>
-      <div class="actions">
-        <button type="button" data-action="start" disabled>Start selected run</button>
-        <button type="button" data-action="continue" disabled>Continue stage</button>
-        <button type="button" data-action="stop" disabled>Stop selected run</button>
+  <main id="main">
+    <p id="connection" role="status">Connecting to the lab.</p>
+    <section id="home" aria-labelledby="home-title">
+      <div class="hero">
+        <h1 id="home-title" tabindex="-1">What did the detectors actually see?</h1>
+        <p>Follow the observations behind each verdict. Compare kernel views, trace an HTTP request through the lab, and review what each tool could establish.</p>
       </div>
-      <p id="action-message" role="status"></p>
-      <h3>Run evidence</h3>
-      <div id="managed-evidence"></div>
+      <div class="entry-list">
+        <button type="button" class="entry" data-view="rootkit">
+          <span class="entry-mark" aria-hidden="true">◈</span><span><strong>Kernel Detection Validation</strong><small>Compare system views in the archived experiments or observe benign kernel activity.</small></span><span aria-hidden="true">↗</span>
+        </button>
+        <button type="button" class="entry" data-view="network">
+          <span class="entry-mark" aria-hidden="true">⇄</span><span><strong>Network Detection Validation</strong><small>Follow a benign HTTP workload or replay the archived beacon capture.</small></span><span aria-hidden="true">↗</span>
+        </button>
+        <button type="button" class="entry" data-view="reports">
+          <span class="entry-mark" aria-hidden="true">≡</span><span><strong>Research Findings and Reports</strong><small>Read the recorded verdicts and open reports for the selected run.</small></span><span aria-hidden="true">↗</span>
+        </button>
+      </div>
     </section>
     <section id="rootkit" hidden aria-labelledby="rootkit-title">
-      <h2 id="rootkit-title">Rootkit detection validation</h2>
-      <p>Archived laboratory evidence</p>
-      <p>Earlier Ubuntu trials recorded BCC compilation and Tracee CLI compatibility issues. Review the selected run for current diagnostics.</p>
-      <div id="rootkit-evidence"></div>
-      <div id="kernel-run"></div>
+      <h1 id="rootkit-title" tabindex="-1">Kernel Detection Validation</h1>
+      <p class="lede">Compare what the usual system tools displayed with what independent evidence recorded.</p>
+      <div class="switch" aria-label="Kernel evidence source">
+        <button type="button" data-kernel="archive" aria-pressed="true">Archived evidence</button>
+        <button type="button" data-kernel="live" aria-pressed="false">Live benign monitoring</button>
+      </div>
+      <div id="kernel-archive">
+        <div class="switch" aria-label="Archived experiment">
+          <button type="button" data-technique="process" aria-pressed="true">Process hiding</button>
+          <button type="button" data-technique="module" aria-pressed="false">Module self-hiding</button>
+        </div>
+        <ol class="timeline selectable" aria-label="Archived walkthrough">
+          <li><button type="button" data-kernel-step="0" aria-current="step">Before</button></li>
+          <li><button type="button" data-kernel-step="1">During</button></li>
+          <li><button type="button" data-kernel-step="2">After</button></li>
+        </ol>
+        <div id="kernel-story" class="story" aria-live="polite"></div>
+        <button type="button" id="kernel-next" class="primary">Continue to during</button>
+        <details><summary>Archived transcripts and tool logs</summary><div id="rootkit-evidence"></div></details>
+      </div>
+      <div id="kernel-live" hidden>
+        <p class="scope">Live benign observation · restricted collector</p>
+        <p>The collector observes an ordinary process. Review its readiness and observations before interpreting the evidence.</p>
+        <p id="kernel-status" class="run-status" role="status"></p>
+        <div class="actions manager-only" data-guide="kernel" hidden>
+          <button type="button" class="primary" data-action="start">Start</button>
+          <button type="button" data-action="continue">Continue</button>
+          <button type="button" data-action="stop">Stop</button>
+        </div>
+        <p id="kernel-message" role="status"></p>
+        <details><summary>Collector diagnostics and evidence</summary><div id="kernel-run"></div></details>
+      </div>
     </section>
-    <section id="network" aria-labelledby="network-title">
-      <h2 id="network-title">Network detection validation</h2>
-      <div id="topology" class="topology"></div>
-      <p id="activity" role="status">Waiting for a demo run.</p>
-      <p id="phase"></p>
-      <div id="network-evidence"></div>
+    <section id="network" hidden aria-labelledby="network-title">
+      <h1 id="network-title" tabindex="-1">Network Detection Validation</h1>
+      <p class="lede">Trace what each tool saw, from the HTTP acknowledgement to the final detection verdict.</p>
+      <div class="switch" aria-label="Network evidence source">
+        <button type="button" data-network="network-live" aria-pressed="true">Live benign lab</button>
+        <button type="button" data-network="network-archive" aria-pressed="false">Archived positive beacon</button>
+      </div>
+      <div class="network-layout">
+        <div class="topology-panel">
+          <p id="network-origin" class="scope"></p>
+          <div id="topology" class="topology"></div>
+          <p id="capture-status"></p>
+          <div id="network-counts" class="counts"></div>
+        </div>
+        <div class="stage-panel">
+          <p id="activity" role="status">Ready to choose a walkthrough.</p>
+          <p id="phase"></p>
+          <p id="network-status" class="run-status" role="status"></p>
+          <div class="actions manager-only" data-guide="network" hidden>
+            <button type="button" class="primary" data-action="start">Start</button>
+            <button type="button" data-action="continue">Continue</button>
+            <button type="button" data-action="stop">Stop</button>
+          </div>
+          <p id="network-message" role="status"></p>
+        </div>
+      </div>
+      <ol id="network-timeline" class="timeline" aria-label="Network walkthrough"></ol>
+      <div id="network-checkpoints"></div>
+      <details><summary>Requests, tool details and evidence</summary><div id="network-evidence"></div></details>
     </section>
     <section id="reports" hidden aria-labelledby="reports-title">
-      <h2 id="reports-title">Results and reports</h2>
+      <h1 id="reports-title" tabindex="-1">Research Findings and Reports</h1>
+      <p class="lede">Review the archived findings and the evidence from your selected run.</p>
+      <h2>Archived findings</h2>
+      <p>The archived HTTP verdict comes from the timing comparator. Suricata and Zeek results appear with the selected run.</p>
       <div id="results"></div>
+      <h2>Selected run</h2>
+      <p id="report-context"></p>
       <div id="current-results"></div>
-      <h3>Experimental limits</h3>
-      <p>The positive beacon case comes from an archived loopback recording. Fresh workloads are benign controls. HTTP visibility measures parsing. Security claims require reviewed detector coverage and evidence tied to the lab transaction.</p>
+      <details><summary>How to interpret the results</summary><p>HTTP visibility records parsed traffic. A detection claim requires evidence tied to the transaction and a reviewed detector profile.</p></details>
       <div id="downloads"></div>
       <button type="button" data-action="report" class="manager-only" hidden disabled>Generate selected run’s reports</button>
       <p id="report-message" role="status"></p>
     </section>
+    <section id="overview" hidden aria-labelledby="overview-title">
+      <h1 id="overview-title" tabindex="-1">Runs and diagnostics</h1>
+      <label for="history">Run history</label>
+      <select id="history"><option value="">Select a run</option></select>
+      <p id="job-status" class="run-status" role="status"></p>
+      <details><summary>Readiness and technical run controls</summary>
+        <p id="lab-summary"></p>
+        <div id="readiness"></div>
+        <form id="new-run">
+          <label for="mode">Experiment type</label>
+          <select id="mode"></select>
+          <button type="submit">Create experiment</button>
+        </form>
+        <div class="actions">
+          <button type="button" data-action="start" disabled>Start selected run</button>
+          <button type="button" data-action="continue" disabled>Continue stage</button>
+          <button type="button" data-action="stop" disabled>Stop selected run</button>
+        </div>
+        <p id="action-message" role="status"></p>
+      </details>
+      <details><summary>Run artifacts</summary><div id="managed-evidence"></div></details>
+    </section>
     <section id="settings" hidden aria-labelledby="settings-title">
-      <h2 id="settings-title">Lab settings</h2>
+      <h1 id="settings-title" tabindex="-1">Lab settings</h1>
       <p>Settings apply to new experiments.</p>
       <form id="lab-settings">
         <div id="setting-fields"></div>

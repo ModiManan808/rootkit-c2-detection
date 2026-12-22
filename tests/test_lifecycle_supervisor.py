@@ -26,6 +26,19 @@ END = {"event": "trial_end", "status": "telemetry-valid", "error": None,
 
 
 class PreflightTests(unittest.TestCase):
+    def test_unprivileged_tracepoint_visibility_is_unverified(self):
+        with (
+            patch.object(preflight.platform, "system", return_value="Linux"),
+            patch.object(preflight.platform, "freedesktop_os_release", return_value={"ID": "ubuntu"}),
+            patch.object(preflight.os, "geteuid", return_value=1000, create=True),
+            patch.object(preflight.os, "access", return_value=False),
+            patch.object(preflight.subprocess, "run", return_value=SimpleNamespace(stdout="3.14.4\n/bcc.py\n", returncode=0)),
+        ):
+            result = preflight.check()
+        self.assertEqual(result["collector_permissions"], "required")
+        self.assertEqual(result["tracepoint_status"], "unverified")
+        self.assertIn("restricted kernel collector", " ".join(result["errors"]))
+
     def test_unsupported_host_never_probes_bcc(self):
         with patch.object(preflight.platform, "system", return_value="Windows"), (
             patch.object(preflight.subprocess, "run")
