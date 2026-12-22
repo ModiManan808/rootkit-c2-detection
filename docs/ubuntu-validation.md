@@ -41,7 +41,7 @@ Obtain the pinned **Tracee 0.24.1** executable for your VM architecture and veri
 
 ```sh
 TRACEE=/absolute/path/to/verified/tracee
-"$TRACEE" --version
+"$TRACEE" version
 sudo "$PWD/.venv/bin/python" run_pipeline.py observe runs/vm-tracee-default \
   --skip-bcc --tracee out-of-box --tracee-bin "$TRACEE"
 sudo "$PWD/.venv/bin/python" run_pipeline.py observe runs/vm-tracee-tuned \

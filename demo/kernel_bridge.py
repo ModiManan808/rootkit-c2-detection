@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path, PurePosixPath
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 TRACE_MODES = ("none", "out-of-box", "tuned")
@@ -119,7 +119,11 @@ def main():
         return collect(args.mode, args.tracee)
     if not args.helper or not args.output:
         parser.error("The receiving runner needs a configured helper and output directory.")
-    return received(args.helper, args.mode, args.tracee, args.output)
+    try:
+        return received(args.helper, args.mode, args.tracee, args.output)
+    except (OSError, ValueError, BadZipFile) as exc:
+        print(f"Kernel observation could not finish: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -234,7 +234,8 @@ class Experiments:
                 for line in child.stdout:
                     log.write(line)
                     log.flush()
-                    if line.startswith("Demonstration could not finish:"):
+                    if (line.startswith("Demonstration could not finish:")
+                            or job["mode"].startswith("kernel-") and line.startswith("Kernel observation could not finish:")):
                         diagnostic = line.partition(":")[2].strip()
                     with self.lock:
                         if line.startswith("LAB_PAUSE ") and job["state"] == "running":

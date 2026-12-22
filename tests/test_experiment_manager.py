@@ -157,6 +157,24 @@ class ExperimentManagerTests(unittest.TestCase):
             unpack(archive, root / "output")
             self.assertTrue((root / "output/lifecycle/status.json").is_file())
 
+    def test_kernel_bridge_rejection_becomes_the_selected_run_diagnostic(self):
+        command = [sys.executable, "-u", "-c",
+                   "from unittest.mock import patch; from demo import kernel_bridge as b; "
+                   "p = patch.object(b, 'received', side_effect=ValueError('fixture helper returned no evidence')); "
+                   "p.start(); b.sys.platform = 'linux'; raise SystemExit(b.main())",
+                   "receive", "observe", "none", "--helper", "fixture.py", "--output", "unused"]
+        with tempfile.TemporaryDirectory() as folder:
+            manager = Experiments(Path(folder), Path.cwd())
+            try:
+                job = manager.action({"action": "create", "mode": "kernel-observe"})["id"]
+                with patch.object(manager, "command", return_value=command):
+                    manager.action({"action": "start", "id": job})
+                    self.wait_state(manager, job, "failed")
+                self.assertEqual(manager.state(job)["selected"]["detail"], "fixture helper returned no evidence")
+                self.assertIn("fixture helper returned no evidence", manager.artifact(job, "runner.log").read_text())
+            finally:
+                manager.close()
+
     def test_management_post_requires_same_origin_and_session_token(self):
         with tempfile.TemporaryDirectory() as folder:
             manager = Experiments(Path(folder), Path.cwd())
