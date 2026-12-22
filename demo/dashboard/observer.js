@@ -408,7 +408,9 @@ function refreshGuide() {
   const blocked = status?.status === "not-run" || Object.values(stages || {}).some(item => item.status === "NOT RUN");
   byId("kernel-status").textContent = kernel && blocked ? "Blocked. " +
     (status?.reason || Object.values(stages || {}).find(item => item.status === "NOT RUN")?.detail || "A collector prerequisite was unavailable.")
+    : kernel && status?.status === "inconclusive" ? `Custom BCC collector inconclusive. ${status.reason || "See its diagnostics."}`
     : explain(kernel, data.active);
+  showTraceeObservation(kernel, data.tracee_progress, data.kernel);
   byId("network-status").textContent = data.modes ? explain(network, data.active) :
     data.events.length ? "Observing the run started in the terminal." : "Waiting for the terminal runner.";
   for (const [scope, job] of [["kernel", kernel], ["network", network]]) {
@@ -424,6 +426,37 @@ function refreshGuide() {
     }
   }
   byId("report-context").textContent = data.selected ? modes[data.selected.mode] + " · " + data.selected.state : "Select a run in Lab Tools to review its reports.";
+}
+
+function showTraceeObservation(job, progress, records) {
+  const trial = records?.[`tracee/${job?.settings.tracee}/trial.json`];
+  const panel = byId("tracee-live");
+  panel.hidden = !job || (!progress && !trial);
+  if (panel.hidden) return;
+  const terminal = ["completed", "failed", "interrupted", "inconclusive"].includes(job.state);
+  const phase = trial ? ({"NOT RUN": "Tracee did not run", "NOT APPLICABLE": "Benign event collection verified",
+    INCONCLUSIVE: "Tracee collection inconclusive"}[trial.status] || trial.status)
+    : terminal ? `Run ${job.state}` : progress?.phase;
+  const elapsed = typeof progress?.elapsed === "number" ? `${progress.elapsed.toFixed(1)} s measured` : null;
+  byId("tracee-status").textContent = [phase, elapsed, progress?.at].filter(Boolean).join(" · ");
+  const conventional = progress?.conventional;
+  const independent = progress?.independent;
+  byId("tracee-views").replaceChildren(
+    evidenceColumn("Conventional process runner", conventional ? [
+      `PID ${conventional.pid} · ${conventional.command}`, `Started ${conventional.started_at}`,
+      ...(conventional.exited_at ? [`Exited ${conventional.exited_at} · code ${conventional.exit_code}`] : []),
+    ] : [], "No process-runner measurement in this feed."),
+    evidenceColumn("Independent Tracee observation", independent ? [
+      `${independent.type} · PID ${independent.pid}`,
+      independent.recorded_ns ? `Tracee timestamp ${independent.recorded_ns} ns` : "Tracee timestamp unavailable",
+      `Seen by collector ${independent.seen_at}`,
+    ] : [], trial?.workload_line ? `Recorded in events.jsonl at line ${trial.workload_line}. No live preview available.` : "No matching event in the live feed."),
+  );
+  byId("tracee-integrity").textContent = trial ? [trial.reason,
+    trial.lost_events == null ? "Loss count unavailable." : `Reported lost events ${trial.lost_events}.`,
+    "Security signature coverage was not verified.",
+  ].join(" ") : terminal ? "Final Tracee evidence unavailable." : "Live observations are provisional until the evidence bundle closes.";
+  byId("tracee-diagnostics").textContent = progress?.diagnostics || "No live diagnostic text available. See the run artifacts for the saved log.";
 }
 
 let previous = "";
@@ -551,7 +584,7 @@ function selectRun(id) {
   selection = id;
   previous = "";
   if (lastData) {
-    lastData = {...lastData, selected: undefined, events: [], kernel: undefined};
+    lastData = {...lastData, selected: undefined, events: [], kernel: undefined, tracee_progress: undefined};
     refreshGuide();
   }
   for (const key of ["network-evidence", "current-results", "kernel-run", "managed-evidence", "downloads"]) {

@@ -12,6 +12,7 @@ import time
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
+from detection.run_manifest import utc
 from ebpf.run_lifecycle import TrialError, managed
 
 VERSION = "0.24.1"
@@ -114,19 +115,24 @@ def counter_delta(before, after):
     return delta if min(delta.values()) >= 0 else None
 
 
+def matches_workload(row, pid, parent_pid):
+    return (row.get("eventName") == "sched_process_exec" and row.get("hostProcessId") == pid
+            and row.get("hostParentProcessId") == parent_pid and row.get("processName") == "true")
+
+
 def workload_event(path, pid, parent_pid):
     from detection.adapters.tracee_adapter import events
 
     match = None
     for number, row in events(path, closed=True):
-        if (row["eventName"] == "sched_process_exec" and row.get("hostProcessId") == pid
-                and row.get("hostParentProcessId") == parent_pid and row.get("processName") == "true"):
+        if matches_workload(row, pid, parent_pid):
             match = number
     return match
 
 
-def wait_ready(child, port, timeout):
+def wait_ready(child, port, timeout, *, progress=None):
     deadline = time.monotonic() + timeout
+    next_update = 0
     while time.monotonic() < deadline:
         if child.poll() is not None:
             raise TrialError(f"Tracee exited before readiness (exit {child.returncode})")
@@ -135,12 +141,51 @@ def wait_ready(child, port, timeout):
                 return scrape(port)
             except (OSError, HTTPException, TrialError):
                 pass
+        if progress is not None and time.monotonic() >= next_update:
+            progress("Waiting for Tracee readiness")
+            next_update = time.monotonic() + 0.5
         time.sleep(0.1)
     raise TrialError("Timed out waiting for the managed Tracee metrics listener")
 
 
-def collect(directory, binary, mode, duration, ready_timeout):
+def tail(path, limit):
+    try:
+        with path.open("rb") as stream:
+            offset = max(0, stream.seek(0, os.SEEK_END) - limit)
+            stream.seek(offset)
+            chunk = stream.read(limit)
+    except OSError:
+        return b""
+    return chunk.partition(b"\n")[2] if offset else chunk
+
+
+def live_workload(path, pid, parent_pid):
+    for line in reversed(tail(path, 128 * 1024).split(b"\n")[:-1]):
+        try:
+            row = json.loads(line)
+        except (ValueError, UnicodeError):
+            continue
+        if isinstance(row, dict) and matches_workload(row, pid, parent_pid):
+            stamp = row.get("timestamp")
+            return {"type": row["eventName"], "pid": pid, "recorded_ns": str(stamp) if type(stamp) is int else None,
+                    "seen_at": utc()}
+    return None
+
+
+def collect(directory, binary, mode, duration, ready_timeout, *, progress=None):
     directory.mkdir(parents=True)
+    started = time.monotonic() if progress is not None else None
+    conventional = independent = None
+    events_path = directory / "events.jsonl"
+    log_path = directory / "tracee.log"
+
+    def publish(phase):
+        if progress is not None:
+            diagnostics = tail(log_path, 2048).decode("utf-8", errors="replace")
+            progress(dict(phase=phase, elapsed=round(time.monotonic() - started, 2), at=utc(),
+                          conventional=conventional, independent=independent, diagnostics=diagnostics))
+
+    publish("Checking Tracee prerequisites")
     info, reason = probe(binary, mode)
     info.update(kind="benign", status="NOT RUN", complete=False, lost_events=None,
                 events_file="events.jsonl", reason=reason)
@@ -155,19 +200,29 @@ def collect(directory, binary, mode, duration, ready_timeout):
                    f"http-address=127.0.0.1:{port}", "--server", "metrics"]
         info.update(status="INCONCLUSIVE", command=command,
                     selection=selection[-1] if selection else "shipped defaults")
-        events_path = directory / info["events_file"]
-        with events_path.open("xb") as raw, (directory / "tracee.log").open("xb") as log:
+        publish("Starting Tracee")
+        with events_path.open("xb") as raw, log_path.open("xb") as log:
             with managed(command, stdout=raw, stderr=log, cwd=directory) as child:
-                before = wait_ready(child, port, ready_timeout)
+                before = wait_ready(child, port, ready_timeout, progress=publish if progress is not None else None)
+                publish("Collector ready")
                 (directory / "metrics-before.txt").write_bytes(before)
                 with managed(["/usr/bin/true"]) as workload:
-                    if workload.wait(timeout=5) != 0:
+                    conventional = dict(pid=workload.pid, command="/usr/bin/true", started_at=utc())
+                    publish("Running the benign process")
+                    exit_code = workload.wait(timeout=5)
+                    conventional.update(exit_code=exit_code, exited_at=utc())
+                    if exit_code != 0:
                         raise TrialError("Tracee benign workload failed")
                     info.update(workload_pid=workload.pid, workload_parent_pid=os.getpid())
                 deadline = time.monotonic() + duration
+                next_update = 0
                 while time.monotonic() < deadline:
                     if child.poll() is not None:
                         raise TrialError(f"Tracee exited during collection (exit {child.returncode})")
+                    if progress is not None and time.monotonic() >= next_update:
+                        independent = independent or live_workload(events_path, workload.pid, info["workload_parent_pid"])
+                        publish("Collecting Tracee events")
+                        next_update = time.monotonic() + 0.5
                     time.sleep(min(0.1, max(0, deadline - time.monotonic())))
                 if not owns_listener(child.pid, port):
                     raise TrialError("The managed Tracee metrics listener stopped")
@@ -176,6 +231,7 @@ def collect(directory, binary, mode, duration, ready_timeout):
                 if child.poll() is not None:
                     raise TrialError(f"Tracee exited before requested shutdown (exit {child.returncode})")
                 child.send_signal(signal.SIGINT)
+                publish("Waiting for Tracee shutdown")
                 child.wait(timeout=8)
             info["exit_code"] = child.returncode
         info["workload_line"] = workload_event(events_path, info["workload_pid"], info["workload_parent_pid"])
@@ -195,4 +251,8 @@ def collect(directory, binary, mode, duration, ready_timeout):
         info.update(status="INCONCLUSIVE", reason=str(exc))
     finally:
         (directory / "trial.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+        if progress is not None:
+            if independent is None and info.get("workload_line") is not None:
+                independent = live_workload(events_path, info["workload_pid"], info["workload_parent_pid"])
+            publish("Collection finished")
     return info

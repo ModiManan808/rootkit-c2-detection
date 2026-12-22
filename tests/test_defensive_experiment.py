@@ -66,6 +66,20 @@ class TraceeObservationTests(unittest.TestCase):
         self.assertIsNone(tracee_observe.counter_delta(counters(), b""))
         self.assertIsNone(tracee_observe.counter_delta(counters(), counters() * 2))
 
+    def test_live_preview_only_uses_complete_events_for_the_workload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "events.jsonl"
+            observed = {"eventName": "sched_process_exec", "hostProcessId": 55, "processName": "true",
+                        "hostParentProcessId": 44, "timestamp": 1712345678901234567}
+            log.write_text(json.dumps(observed), encoding="utf-8")
+            self.assertIsNone(tracee_observe.live_workload(log, 55, 44))
+            with log.open("a", encoding="utf-8") as stream:
+                stream.write("\n" + json.dumps(dict(observed, hostParentProcessId=99)) + "\n")
+            row = tracee_observe.live_workload(log, 55, 44)
+            self.assertEqual(row["recorded_ns"], "1712345678901234567")
+            self.assertEqual(row["type"], "sched_process_exec")
+            self.assertIsNone(tracee_observe.live_workload(log, 55, 77))
+
     def test_unsupported_host_does_not_invoke_tracee(self):
         with patch.object(tracee_observe.platform, "system", return_value="Windows"), (
             patch.object(tracee_observe.subprocess, "check_output")

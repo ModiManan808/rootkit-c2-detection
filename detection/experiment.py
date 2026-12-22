@@ -57,7 +57,8 @@ def optional_tracee(run, args):
     if args.tracee:
         directory = run.root / "tracee" / args.tracee
         try:
-            info = tracee_observe.collect(directory, args.tracee_bin, args.tracee, args.duration, args.ready_timeout)
+            info = tracee_observe.collect(directory, args.tracee_bin, args.tracee, args.duration, args.ready_timeout,
+                                         progress=args.tracee_progress)
         finally:
             if (directory / "trial.json").is_file():
                 run.register("tracee-benign", directory / "trial.json")
@@ -411,8 +412,9 @@ def parse(argv):
     return args
 
 
-def main(argv):
+def main(argv, *, tracee_progress=None):
     args = parse(argv)
+    args.tracee_progress = tracee_progress
     handlers = {"preflight": preflight_experiment, "observe": observe_experiment, "replay": replay_experiment,
                 "network": network_experiment, "analyze": analyze_experiment, "calibrate": calibration_experiment,
                 "report": report_experiment}

@@ -135,6 +135,13 @@
           <button type="button" data-action="stop">Stop</button>
         </div>
         <p id="kernel-message" role="status"></p>
+        <section id="tracee-live" aria-label="Tracee benign observation" hidden>
+          <p class="scope">Tracee · ordinary-process observation</p>
+          <p id="tracee-status" role="status"></p>
+          <div id="tracee-views" class="evidence-grid"></div>
+          <p id="tracee-integrity"></p>
+          <details><summary>Tracee diagnostic output</summary><pre id="tracee-diagnostics"></pre></details>
+        </section>
         <details><summary>Collector diagnostics and evidence</summary><div id="kernel-run"></div></details>
       </details>
       <details><summary>Run artifacts</summary><div id="managed-evidence"></div></details>

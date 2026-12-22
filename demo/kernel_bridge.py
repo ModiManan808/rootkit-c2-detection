@@ -1,6 +1,7 @@
 """Transfer a fixed, administrator-installed benign kernel run to the dashboard."""
 
 import argparse
+import json
 import os
 import shutil
 import signal
@@ -14,6 +15,7 @@ from zipfile import BadZipFile, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 TRACE_MODES = ("none", "out-of-box", "tuned")
 LIMIT = 32 * 1024 * 1024
+TRACEE_PROGRESS = "LAB_TRACEE_PROGRESS "
 
 
 def installed_helper(path):
@@ -88,11 +90,18 @@ def collect(mode, tracee):
             args += ["--tracee", tracee]
         # Reserve stdout for the evidence bundle and keep the actual elevated runner diagnostics with the run.
         diagnostic = Path(folder) / "kernel-runner.log"
-        with os.fdopen(os.dup(1), "wb") as transport, diagnostic.open("wb") as log:
+        with os.fdopen(os.dup(1), "wb") as transport, os.fdopen(os.dup(2), "wb") as live, diagnostic.open("wb") as log:
+            def progress(snapshot):
+                try:
+                    live.write((TRACEE_PROGRESS + json.dumps(snapshot) + "\n").encode("ascii"))
+                    live.flush()
+                except BrokenPipeError:
+                    pass  # The evidence bundle still needs to close if the observer disconnects.
+
             sys.stdout.flush()
             os.dup2(log.fileno(), 1)
             os.dup2(log.fileno(), 2)
-            code = experiment.main(args)
+            code = experiment.main(args, tracee_progress=progress if mode == "observe" else None)
             sys.stdout.flush()
             with ZipFile(transport, "w") as bundle:
                 bundle.write(diagnostic, "kernel-runner.log")

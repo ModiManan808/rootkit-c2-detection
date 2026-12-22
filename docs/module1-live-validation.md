@@ -2,6 +2,12 @@
 
 This procedure tests the existing defensive collector with its fixed ordinary-process workload on the isolated Ubuntu VM. Keep the dashboard unprivileged. The archived specimen evidence remains a separate source.
 
+## Ubuntu acceptance reported for `47923b9`
+
+The author ran Ubuntu 26.04.1 LTS, kernel `7.0.0-48-generic`, BCC `0.35.0` and Tracee `v0.24.1`. Authorized lifecycle preflight passed and all required tracepoints were available. The custom collector failed at `bcc-initialize` at `linux/fs.h:2436`, in the static assertion involving `sizeof(struct filename) % 64 == 0`. No custom lifecycle telemetry was collected. BCC compatibility remains unresolved.
+
+The separate Tracee benign trial passed. BTF and kallsyms were accessible. It matched `sched_process_exec` for PID `107057` and `/usr/bin/true`, reported zero lost events, and shut down cleanly. The run took about 27.8 seconds and the event file was 88,859 bytes. These are results for that trial only. The warning `lstat /usr/local/bin/signatures: no such file or directory` leaves signature readiness unverified.
+
 ## Record the environment
 
 From the repository root, record the running kernel, installed and candidate packages, and whether tracefs is mounted. Use the dashboard virtual environment from the [Ubuntu setup](ubuntu-validation.md#install-and-establish-the-archive-baseline).
@@ -40,8 +46,12 @@ Require `status: telemetry-valid`, a real `trial_ready`, a single process genera
 
 Use the pinned Tracee executable under the restricted helper’s system PATH. `tracee version` should identify v0.24.1. For an isolated Tracee-only test independent of BCC, use the [Tracee-only commands](ubuntu-validation.md#validate-tracee-separately). Check tuned event listing, BTF, readable kernel symbols, matched benign exec, actual loss counters and clean shutdown. [Tracee prerequisites](https://aquasecurity.github.io/tracee/v0.24/docs/install/prerequisites/)
 
+The official x86-64 v0.24.1 release archive was checked against its published SHA-256. It contains `./dist/tracee` and `./dist/signatures/builtin.so`. The observed lookup under `/usr/local/bin` is consistent with moving the executable without its sibling directory. Check the installed layout against the verified release, keep the matched binary and plugin together in an administrator-owned location, and confirm actual signature loading and selected policy separately before claiming security coverage. An empty directory can silence a missing-path warning without supplying signatures. [Pinned release assets](https://github.com/aquasecurity/tracee/releases/expanded_assets/v0.24.1) · [Tracee signature configuration](https://aquasecurity.github.io/tracee/dev/docs/flags/signatures-dir.1/)
+
 ```sh
 .venv/bin/python demo/dashboard.py runs/m1-live-dashboard --manage --kernel-helper "$HELPER"
 ```
 
 Open `http://127.0.0.1:8000`, then use **Lab Tools → Benign kernel sensor check**. Start one run and compare its evidence with the standalone helper trial. Start a second run, use **Stop** while it is active, and check that the job ends as interrupted and no collector remains for that run. Ready and complete telemetry confirms observation of the ordinary workload only. Auditd, Chkrootkit and Rkhunter are outside this live collector path. Their archived and imported observations remain available separately.
+
+For the live feed, ensure **Lab Tools → Settings → Tracee mode** is **out-of-box** before creating the run. Use the updated administrator-owned helper. Check that elapsed time and collector phases update during the run, the process runner records its own PID and exit, and the independent record shows the matching PID and raw Tracee timestamp when present. Compare against `tracee/out-of-box/events.jsonl` and `trial.json` after the bundle arrives. The browser preview is bounded and may omit a record that remains in the full evidence file. A missing preview is unavailable, never a detection verdict. Confirm the BCC and Tracee outcomes display separately.

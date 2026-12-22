@@ -11,7 +11,9 @@ from pathlib import Path, PurePosixPath
 from threading import RLock, Thread
 from uuid import uuid4
 
+from demo.kernel_bridge import TRACEE_PROGRESS
 from detection.lab_network import lab_pair
+from detection.tracee_observe import tail
 
 DEFAULTS = {
     "source": "192.168.206.130", "endpoint": "192.168.206.129", "interface": "ens33",
@@ -330,6 +332,14 @@ class Experiments:
                         if record is not None:
                             kernel[name] = record
                 payload["kernel"] = kernel
+                if job["mode"] == "kernel-observe":
+                    for line in reversed(tail(directory / "runner.log", 32 * 1024).split(b"\n")[:-1]):
+                        if line.startswith(TRACEE_PROGRESS.encode("ascii")):
+                            try:
+                                payload["tracee_progress"] = json.loads(line[len(TRACEE_PROGRESS):])
+                            except (ValueError, UnicodeError):
+                                continue
+                            break
             return payload
 
     def artifact(self, key, name):

@@ -2,7 +2,7 @@
 
 Run from the repository root on an isolated Ubuntu VM. Each command takes a fresh output directory under `runs/`. The defensive commands run only fixed benign workloads. Keep any specimen experiments separate and import their saved evidence later.
 
-**Live Ubuntu acceptance is pending.** The tested VM failed while BCC compiled the lifecycle sensor with BCC `0.35.0+ds-1ubuntu2` and Clang/LLVM runtimes `21.1.8`. Its configured repositories had no newer BCC candidate. Ubuntu 24.04 LTS booted into its supported, updated 6.8 GA kernel is a proposed test environment. Confirm the running kernel before installation. Leave system headers and compiler assertions intact. [Compatibility record](lifecycle-cross-view.md#managed-benign-process-trial-on-ubuntu) · [Canonical kernel lifecycle](https://ubuntu.com/kernel/lifecycle)
+**Ubuntu baseline acceptance is mixed.** On commit `47923b9`, the author verified authorized preflight and all required tracepoints on `7.0.0-48-generic`. BCC failed while compiling the lifecycle collector and produced no telemetry. The independent Tracee v0.24.1 benign trial observed its fixed workload with zero reported losses and clean shutdown. Signature readiness and the new dashboard feed still require Ubuntu validation. Ubuntu 24.04 LTS on its supported, updated 6.8 GA kernel is a proposed comparison environment. Leave system headers and compiler assertions intact. [Module 1 acceptance record and dashboard checks](module1-live-validation.md) · [Canonical kernel lifecycle](https://ubuntu.com/kernel/lifecycle)
 
 ## Install and establish the archive baseline
 

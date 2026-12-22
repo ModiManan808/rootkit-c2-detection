@@ -175,6 +175,24 @@ class ExperimentManagerTests(unittest.TestCase):
             finally:
                 manager.close()
 
+    def test_tracee_progress_is_available_before_exit_and_scoped_to_the_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            manager = Experiments(Path(folder), Path.cwd())
+            try:
+                job = manager.action({"action": "create", "mode": "kernel-observe"})["id"]
+                other = manager.action({"action": "create", "mode": "kernel-observe"})["id"]
+                script = ("print('LAB_TRACEE_PROGRESS {\"phase\":\"Collector ready\"}'); "
+                          "print('LAB_TRACEE_PROGRESS {unfinished'); print('LAB_PAUSE fixture'); input()")
+                with patch.object(manager, "command", return_value=[sys.executable, "-u", "-c", script]):
+                    manager.action({"action": "start", "id": job})
+                    self.wait_state(manager, job, "waiting")
+                    self.assertEqual(manager.state(job)["tracee_progress"]["phase"], "Collector ready")
+                    self.assertNotIn("tracee_progress", manager.state(other))
+                    manager.action({"action": "continue", "id": job})
+                    self.wait_state(manager, job, "completed")
+            finally:
+                manager.close()
+
     def test_management_post_requires_same_origin_and_session_token(self):
         with tempfile.TemporaryDirectory() as folder:
             manager = Experiments(Path(folder), Path.cwd())
