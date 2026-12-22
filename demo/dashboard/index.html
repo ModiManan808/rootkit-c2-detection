@@ -38,26 +38,53 @@
       </div>
     </section>
     <section id="rootkit" hidden aria-labelledby="rootkit-title">
+      <p class="scope">Module 1</p>
       <h1 id="rootkit-title" tabindex="-1">Kernel Rootkit Detection Validation</h1>
-      <p class="lede">Compare what the usual system tools displayed with what independent evidence recorded.</p>
-      <div id="kernel-archive">
-        <p class="scope">Archived experiments</p>
-        <div class="switch" aria-label="Archived experiment">
-          <button type="button" data-technique="process" aria-pressed="true">Process Hiding Detection</button>
-          <button type="button" data-technique="module" aria-pressed="false">Module Self-Hiding Detection</button>
-        </div>
-        <ol id="kernel-timeline" class="timeline" aria-label="Archived walkthrough" hidden>
-          <li><button type="button" data-kernel-step="0">Starting state</button></li>
-          <li><button type="button" data-kernel-step="1">Recorded event</button></li>
-          <li><button type="button" data-kernel-step="2">Compare views</button></li>
-          <li><button type="button" data-kernel-step="3">Security tools</button></li>
-          <li><button type="button" data-kernel-step="4">Verdict</button></li>
-          <li><button type="button" data-kernel-step="5">Cleanup</button></li>
-        </ol>
-        <div id="kernel-story" class="story" aria-live="polite"></div>
-        <button type="button" id="kernel-next" class="primary" disabled>Start walkthrough</button>
-        <details><summary>Archived transcripts and tool logs</summary><div id="rootkit-evidence"></div></details>
+      <div class="switch" aria-label="Research technique">
+        <button type="button" data-technique="process" aria-pressed="true">Process Hiding Detection</button>
+        <button type="button" data-technique="module" aria-pressed="false">Module Self-Hiding Detection</button>
       </div>
+      <div class="kernel-toolbar">
+        <label for="kernel-source">Evidence source</label>
+        <select id="kernel-source">
+          <option value="archive">Historical archive</option>
+          <option value="live" class="manager-only" hidden disabled>Live benign observation</option>
+          <option value="imported">Imported lifecycle evidence</option>
+        </select>
+        <div id="kernel-live" hidden>
+          <div class="actions manager-only" data-guide="kernel" hidden>
+            <button type="button" class="primary" data-action="start">Start observation</button>
+            <button type="button" data-action="continue" hidden>Continue</button>
+            <button type="button" data-action="stop">Stop</button>
+          </div>
+          <p id="kernel-message" role="status"></p>
+        </div>
+        <p id="kernel-elapsed">Elapsed time unavailable</p>
+      </div>
+      <section class="kernel-diagram" aria-label="Kernel evidence flow">
+        <div class="kernel-system">Ubuntu kernel <span id="kernel-subject"></span></div>
+        <div class="kernel-branches" id="kernel-branches"></div>
+        <div class="kernel-comparison"><h2>Evidence comparison</h2><p id="kernel-comparison" role="status"></p><p id="kernel-bcc" hidden></p></div>
+      </section>
+      <h2>Defensive tool observations</h2>
+      <div id="kernel-tools" class="kernel-tools"></div>
+      <section class="kernel-console" aria-labelledby="kernel-console-title">
+        <h2 id="kernel-console-title">Observation console</h2>
+        <p id="kernel-status" role="status"></p>
+        <pre id="kernel-console" aria-label="Observation output"></pre>
+      </section>
+      <details><summary>How it works</summary>
+        <p>Match the recorded object and trial across the conventional inventory and kernel events. Independent corroboration helps distinguish a discrepancy from an inventory race.</p>
+        <dl><dt>Conventional view</dt><dd><code>ps</code> lists processes and <code>lsmod</code> lists modules.</dd>
+          <dt>Independent view</dt><dd>eBPF records lifecycle events. Tracee can report the fixed benign workload?s <code>sched_process_exec</code> event.</dd>
+          <dt>Defensive controls</dt><dd>auditd records audit events, Chkrootkit and Rkhunter scan the host, and Tracee records events selected by its configuration.</dd></dl>
+        <details><summary>Defensive instrumentation excerpt</summary>
+          <pre>bpf.perf_buffer_poll(timeout=min(100, sample_ms))
+processes.reconcile(task_view, proc_pids, now)</pre>
+        </details>
+      </details>
+      <details><summary>Supporting evidence</summary><div id="rootkit-evidence"></div><div id="kernel-run"></div></details>
+      <button type="button" data-view="reports">View findings</button>
     </section>
     <section id="network" hidden aria-labelledby="network-title">
       <h1 id="network-title" tabindex="-1">HTTP Beaconing Detection Validation</h1>
@@ -123,26 +150,6 @@
           <button type="button" data-action="stop" disabled>Stop selected run</button>
         </div>
         <p id="action-message" role="status"></p>
-      </details>
-      <details id="kernel-live">
-        <summary>Benign kernel sensor check</summary>
-        <p class="scope">Live benign observation · restricted collector</p>
-        <p>The collector observes an ordinary process to check the sensor.</p>
-        <p id="kernel-status" class="run-status" role="status"></p>
-        <div class="actions manager-only" data-guide="kernel" hidden>
-          <button type="button" class="primary" data-action="start">Start</button>
-          <button type="button" data-action="continue">Continue</button>
-          <button type="button" data-action="stop">Stop</button>
-        </div>
-        <p id="kernel-message" role="status"></p>
-        <section id="tracee-live" aria-label="Tracee benign observation" hidden>
-          <p class="scope">Tracee · ordinary-process observation</p>
-          <p id="tracee-status" role="status"></p>
-          <div id="tracee-views" class="evidence-grid"></div>
-          <p id="tracee-integrity"></p>
-          <details><summary>Tracee diagnostic output</summary><pre id="tracee-diagnostics"></pre></details>
-        </section>
-        <details><summary>Collector diagnostics and evidence</summary><div id="kernel-run"></div></details>
       </details>
       <details><summary>Run artifacts</summary><div id="managed-evidence"></div></details>
     </section>

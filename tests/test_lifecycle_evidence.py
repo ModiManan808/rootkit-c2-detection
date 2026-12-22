@@ -10,8 +10,10 @@ from unittest.mock import patch
 
 from docx import Document
 
+from demo.dashboard import imported_kernel
 from detection.correlation.lifecycle_evidence import import_journal
 from detection.detection_result import DetectionResult, DetectionStatus, EvidenceOrigin, ObservationStatus
+from detection.run_manifest import Run
 from ebpf import lifecycle_monitor
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -71,6 +73,26 @@ class LifecycleEvidenceTests(unittest.TestCase):
         self.assertTrue(trial.telemetry_valid)
         self.assertEqual(trial.findings, [])
         self.assertEqual(trial.journal_sha256, sha256(self.journal))
+
+    def test_dashboard_import_preserves_candidate_scope_and_checks_artifacts(self):
+        self.write([FORK, LOAD, PROCESS, MODULE])
+        self.corroborate()
+        run = Run(self.root / "analyze", "analyze")
+        run.data["configuration"]["lifecycle_origin"] = "synthetic"
+        journal = run.copy("lifecycle", self.journal, "lifecycle/journal.jsonl")
+        run.copy("corroboration", self.review, "lifecycle/review.json")
+        run.copy("corroboration-evidence", self.independent, "lifecycle/independent.txt")
+        run.finish()
+        evidence = imported_kernel(run.root)
+        self.assertEqual(evidence["origin"], "synthetic")
+        process, = evidence["findings"]["process"]
+        module, = evidence["findings"]["module"]
+        self.assertEqual(process["observation"], "confirmed")
+        self.assertEqual(process["raw_output"]["ts_ns"], str(PROCESS["ts_ns"]))
+        self.assertEqual(module["observation"], "candidate")
+        journal.write_text("tampered", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Checksum mismatch"):
+            imported_kernel(run.root)
 
     def test_candidates_and_corroboration_use_common_result_model(self):
         self.write([FORK, LOAD, PROCESS, MODULE])

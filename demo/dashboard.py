@@ -13,6 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from detection.correlation.saved_evidence import beacon_finding, kernel_walkthrough, rootkit_findings
+from detection.correlation.lifecycle_evidence import import_journal
+from detection.detection_result import EvidenceOrigin
+from detection.run_manifest import verified_run
 from demo.experiment_manager import Experiments
 
 ARCHIVE = ROOT / "docs/evidence"
@@ -25,14 +28,43 @@ def archived():
     ebpf = ROOT / "ebpf/ground_truth_logs/ground_truth_run.log"
     findings = [row.to_dict() for row in rootkit_findings(transcript, ebpf)]
     stages, walkthroughs = kernel_walkthrough(transcript, findings)
+    scan_checkpoint = None
+    with transcript.open(encoding="utf-8") as stream:
+        for line in stream:
+            if "DETECTION VERIFICATION (per-event" in line:
+                break
+            if match := re.search(r"still running \((\d+m \d+s) elapsed\)", line):
+                scan_checkpoint = match[1]
     return {
         "rootkit": findings,
         "walkthroughs": walkthroughs,
         "stages": stages,
+        "rkhunter_checkpoint": scan_checkpoint,
         "logs": {name: (ARCHIVE / name).read_text(encoding="utf-8", errors="replace")[:2500]
                  for name in ("auditd_module_load.log", "rkhunter_full_scan.log")},
         "beacon": beacon_finding(ARCHIVE / "beacon_pcap_checkins.csv", ARCHIVE / "beacon_pcap_run.pcap").to_dict(),
     }
+
+
+def imported_kernel(path):
+    run, inputs, digest = verified_run(path)
+    if run["mode"] != "analyze" or "lifecycle" not in inputs:
+        raise ValueError("Select a finalized analyze run with an imported lifecycle journal.")
+    origin = EvidenceOrigin(run["configuration"].get("lifecycle_origin", "external"))
+    trial = import_journal(inputs["lifecycle"], origin, inputs.get("corroboration"))
+    findings = {}
+    for kind in ("process", "module"):
+        findings[kind] = []
+        for result in trial.for_kind(kind)[:30]:
+            row = result.to_dict()
+            row["raw_output"] = {key: str(value) if key.endswith("_ns") else value
+                                 for key, value in result.raw_output.items()}
+            findings[kind].append(row)
+    return {"id": run["id"], "origin": origin.value, "manifest_sha256": digest,
+            "journal_sha256": trial.journal_sha256, "journal": trial.path.as_posix(),
+            "corroboration": trial.independent_path.as_posix() if trial.independent_path else None,
+            "telemetry_issue": trial.telemetry_issue, "corroboration_issue": trial.corroboration_issue,
+            "findings": findings}
 
 
 def handler_for(run, saved, manager=None):
@@ -152,6 +184,7 @@ def main():
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--manage", action="store_true", help="use the directory as the experiment workspace")
     parser.add_argument("--kernel-helper", type=Path, help="optional administrator-installed benign kernel collector")
+    parser.add_argument("--kernel-evidence", type=Path, help="optional finalized lifecycle analyze run to display")
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535 or (hasattr(os, "geteuid") and os.geteuid() == 0):
         parser.error("Run the observer as a regular user on a port from 1024 to 65535.")
@@ -161,6 +194,8 @@ def main():
         if any(run.is_relative_to(path) for path in (ARCHIVE, ROOT / "docs/reports", ROOT / "ebpf/ground_truth_logs")):
             raise ValueError("Use a workspace outside the archived evidence.")
         saved = archived()
+        if args.kernel_evidence:
+            saved["imported_kernel"] = imported_kernel(args.kernel_evidence)
         helper = None
         if args.kernel_helper:
             from demo.kernel_bridge import installed_helper

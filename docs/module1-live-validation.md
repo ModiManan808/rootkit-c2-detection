@@ -8,6 +8,8 @@ The author ran Ubuntu 26.04.1 LTS, kernel `7.0.0-48-generic`, BCC `0.35.0` and T
 
 The separate Tracee benign trial passed. BTF and kallsyms were accessible. It matched `sched_process_exec` for PID `107057` and `/usr/bin/true`, reported zero lost events, and shut down cleanly. The run took about 27.8 seconds and the event file was 88,859 bytes. These are results for that trial only. The warning `lstat /usr/local/bin/signatures: no such file or directory` leaves signature readiness unverified.
 
+On the subsequent `fed53c4` dashboard, the author verified the restricted helper route and retrieval of actual current-run evidence. The conventional process and Tracee event matched on PID. The BCC compatibility failure and unverified Tracee signature readiness remain separate from that result.
+
 ## Record the environment
 
 From the repository root, record the running kernel, installed and candidate packages, and whether tracefs is mounted. Use the dashboard virtual environment from the [Ubuntu setup](ubuntu-validation.md#install-and-establish-the-archive-baseline).
@@ -52,6 +54,16 @@ The official x86-64 v0.24.1 release archive was checked against its published SH
 .venv/bin/python demo/dashboard.py runs/m1-live-dashboard --manage --kernel-helper "$HELPER"
 ```
 
-Open `http://127.0.0.1:8000`, then use **Lab Tools → Benign kernel sensor check**. Start one run and compare its evidence with the standalone helper trial. Start a second run, use **Stop** while it is active, and check that the job ends as interrupted and no collector remains for that run. Ready and complete telemetry confirms observation of the ordinary workload only. Auditd, Chkrootkit and Rkhunter are outside this live collector path. Their archived and imported observations remain available separately.
+Open `http://127.0.0.1:8000`, then use **Kernel → Live benign observation → Start observation**. Compare the two views and the Tracee tool card with the standalone helper trial. Start a second run, use **Stop** while it is active, and check that the job ends as interrupted and no collector remains for that run. Ready and complete telemetry confirms observation of the ordinary workload only. Auditd, Chkrootkit and Rkhunter are outside this live collector path. The last release's Ubuntu acceptance is author-reported. The workspace rebuild needs its own Ubuntu browser acceptance.
 
 For the live feed, ensure **Lab Tools → Settings → Tracee mode** is **out-of-box** before creating the run. Use the updated administrator-owned helper. Check that elapsed time and collector phases update during the run, the process runner records its own PID and exit, and the independent record shows the matching PID and raw Tracee timestamp when present. Compare against `tracee/out-of-box/events.jsonl` and `trial.json` after the bundle arrives. The browser preview is bounded and may omit a record that remains in the full evidence file. A missing preview is unavailable, never a detection verdict. Confirm the BCC and Tracee outcomes display separately.
+
+## View a finalized lifecycle import
+
+Pass an existing finalized `analyze` run produced by the [lifecycle import workflow](lifecycle-cross-view.md#import-a-closed-journal-into-the-word-reports). The dashboard verifies its manifest and runs the existing lifecycle and corroboration checks before displaying the two views.
+
+```sh
+.venv/bin/python demo/dashboard.py runs/m1-import-view --manage --kernel-evidence runs/vm-import
+```
+
+Open **Kernel → Imported lifecycle evidence**. Match candidate identity, timestamps, corroboration and provenance to the source run. An invalid journal or unresolved candidate remains inconclusive. The preview shows up to 30 records per technique. Imported scanner reports remain available through the existing reporting workflow.

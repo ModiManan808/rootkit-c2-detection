@@ -333,8 +333,11 @@ class Experiments:
                             kernel[name] = record
                 payload["kernel"] = kernel
                 if job["mode"] == "kernel-observe":
-                    for line in reversed(tail(directory / "runner.log", 32 * 1024).split(b"\n")[:-1]):
-                        if line.startswith(TRACEE_PROGRESS.encode("ascii")):
+                    lines = tail(directory / "runner.log", 32 * 1024).split(b"\n")[:-1]
+                    marker = TRACEE_PROGRESS.encode("ascii")
+                    payload["kernel_console"] = b"\n".join(line for line in lines if not line.startswith(marker))[-4096:].decode("utf-8", errors="replace")
+                    for line in reversed(lines):
+                        if line.startswith(marker):
                             try:
                                 payload["tracee_progress"] = json.loads(line[len(TRACEE_PROGRESS):])
                             except (ValueError, UnicodeError):

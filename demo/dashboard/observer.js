@@ -60,7 +60,6 @@ function comparison(rows) {
 
 let archiveData;
 let technique = "process";
-let kernelStep = -1;
 let networkMode = "network-live";
 let lastData;
 let lastAck = "";
@@ -70,13 +69,9 @@ let activeView = "home";
 
 function renderArchive(archive) {
   archiveData = archive;
-  const evidence = byId("rootkit-evidence");
-  for (const finding of archive.rootkit) evidence.append(detail(finding.technique_name,
-    [finding.notes, ...(finding.evidence_paths || [])].join("\n")));
-  for (const [filename, text] of Object.entries(archive.logs)) evidence.append(detail(filename, text));
   byId("results").append(table(["Technique", "Evidence", "Verdict"], archivedRows([...archive.rootkit, archive.beacon]),
     "Combined archived results"), detail("Archived HTTP timing findings", archive.beacon.notes));
-  showKernelStory();
+  renderKernel();
 }
 
 function evidenceColumn(title, lines, missing) {
@@ -87,77 +82,143 @@ function evidenceColumn(title, lines, missing) {
   return section;
 }
 
-function showKernelStory() {
+const kernelToolNames = ["auditd", "Chkrootkit", "Rkhunter", "Tracee"];
+
+function kernelTool(name, status, source, observation, duration, output) {
+  const card = node("article");
+  card.append(node("h3", name), node("strong", status), node("p", observation),
+    node("small", source), node("small", duration));
+  if (output) card.append(detail(name + " output", output));
+  return card;
+}
+
+function renderKernel(data = lastData) {
   if (!archiveData) return;
-  const guide = archiveData.walkthroughs?.[technique];
-  if (!guide) return;
+  const source = byId("kernel-source").value;
   const process = technique === "process";
-  const title = process ? "Process Hiding Detection" : "Module Self-Hiding Detection";
-  const listing = process ? "ps" : "lsmod";
-  const story = byId("kernel-story");
-  const steps = [...byId("kernel-timeline").querySelectorAll("button")];
-  const next = byId("kernel-next");
-  next.disabled = false;
-  byId("kernel-timeline").hidden = kernelStep < 0;
-  if (kernelStep < 0) {
-    story.replaceChildren(node("h2", title), node("p", `Follow the saved experiment from ${listing} to the final verdict and cleanup.`));
-    next.textContent = "Start walkthrough";
-    return;
-  }
-  story.replaceChildren(node("p", `Step ${kernelStep + 1} of ${steps.length} · Archived evidence`),
-    node("h2", steps[kernelStep].textContent));
-  const grid = node("div");
-  grid.className = "evidence-grid";
-  const missing = "Unrecorded in this archive.";
-  const conventional = guide.conventional.length ? [`Absent from ${listing}`] : [];
-  const independent = guide.independent.filter(line => line.startsWith(process ? "[eBPF cross-view] fork:" : "[eBPF cross-view] module load:"));
-  const direct = guide.independent.filter(line => line.startsWith("/proc/"));
-  let excerpts;
-  if (kernelStep === 0) {
-    grid.append(evidenceColumn(process ? "Target process" : "Earlier module instance",
-      guide.before.length ? [process ? "Visible in ps" : "Old instance removed before the trial"] : [], missing));
-    excerpts = guide.before;
-  } else if (kernelStep === 1) {
-    grid.append(evidenceColumn(process ? "Process disappeared from the listing" : "Module self-hid after loading",
-      conventional, missing));
-    excerpts = guide.conventional;
-  } else if (kernelStep === 2) {
-    grid.append(evidenceColumn(`Conventional view · ${listing}`, conventional, missing),
-      evidenceColumn("Independent and corroborating observations", [
-        ...(independent.length ? [process ? "eBPF recorded the process fork" : "eBPF recorded the module load"] : []),
-        ...(direct.length ? [process ? "Direct /proc access confirmed the process was still running"
-          : "A direct system check corroborated that the module was loaded"] : []),
-      ], missing));
-    excerpts = [...guide.conventional, ...guide.independent];
-  } else if (kernelStep === 3) {
-    for (const line of guide.tools) {
-      const separator = line.indexOf(":");
-      if (separator < 0) continue;
-      const label = line.slice(0, separator);
-      const note = line.slice(separator + 1).trim();
-      const summary = note.startsWith("MISSED") ? "No matching record" : note.startsWith("does not mention")
-        ? "Did not identify the load PID" : label === "Related chkrootkit" ? "Warning without a matching PID" : note;
-      grid.append(evidenceColumn(label.split(" (")[0], [summary], missing));
+  const guide = archiveData.walkthroughs?.[technique];
+  const job = data?.selected?.mode === "kernel-observe" ? data.selected : null;
+  let subject = "", conventional = [], independent = [], messages = [];
+  let status = "", comparisonText = "", elapsed = "Elapsed time unavailable";
+  let bccStatus = "";
+  let tools = kernelToolNames.map(name => kernelTool(name, source === "live" ? "Not run" : "No result supplied",
+    source === "live" ? "Live benign observation" : "Selected evidence", "No tool result available.", "Duration unavailable"));
+  let supporting = [];
+
+  byId("kernel-live").hidden = source !== "live";
+  if (source === "archive" && guide) {
+    const inventory = process ? "ps" : "lsmod";
+    const identity = guide.conventional.join(" ").match(process ? /ps -p (\d+)/ : /\b(\w+)\s+ABSENT/);
+    const event = guide.independent.find(line => line.startsWith(process ? "[eBPF cross-view] fork:" : "[eBPF cross-view] module load:"));
+    const stamp = event?.match(/\bts=(\d+)/)?.[1];
+    const corroboration = guide.independent.find(line => line.startsWith("/proc/"));
+    subject = identity ? (process ? "PID " : "Module ") + identity[1] : "Object identity unrecorded";
+    conventional = [
+      ...(process && guide.before.length ? ["Visible in the starting ps snapshot"] : []),
+      ...(guide.conventional.length ? ["Absent from " + inventory + " during the trial", "Inventory timestamp unrecorded"] : []),
+    ];
+    if (event) independent.push(process ? "eBPF recorded the process fork" : "eBPF recorded the corresponding module load");
+    if (event) independent.push(stamp ? "Kernel clock · " + stamp + " ns" : "Event timestamp unrecorded");
+    if (corroboration) independent.push(process ? "Direct /proc access confirmed the PID was alive" : "An independent system check corroborated the load");
+    comparisonText = guide.conventional.length && event && corroboration
+      ? "Corroborated discrepancy in the historical inventory. Archived tool outcome: " + verdict(guide.finding.overall_status) + "."
+      : "The archive lacks one or more observations needed to compare these views.";
+    status = "Historical archive";
+    messages = [...guide.before, ...guide.conventional, ...guide.independent, ...guide.after];
+    supporting = [detail("Historical evidence and provenance", [guide.finding.notes, ...guide.finding.evidence_paths].join("\n"))];
+    tools = kernelToolNames.map(name => {
+      const key = name.toLowerCase();
+      const excerpts = guide.tools.filter(line => line.toLowerCase().startsWith(key + " (") ||
+        key === "chkrootkit" && line.startsWith("Related chkrootkit"));
+      if (!excerpts.length) return kernelTool(name, "No archived trial", status, "No result in this archive.", "Duration unavailable");
+      const main = excerpts[0].split(": ").slice(1).join(": ");
+      const observation = excerpts.length > 1 ? "Related warning without PID attribution."
+        : main.startsWith("MISSED") ? "No matching record." : main.startsWith("does not mention") ? "No matching PID in the output." : main;
+      const scan = key === "rkhunter" && archiveData.rkhunter_checkpoint;
+      const log = archiveData.logs[key === "auditd" ? "auditd_module_load.log" : "rkhunter_full_scan.log"];
+      return kernelTool(name, "Recorded historical output", status, observation, scan ? "Observed running for at least " + scan : "Duration unrecorded",
+        [...excerpts, ...(log && key !== "chkrootkit" ? [log] : [])].join("\n\n"));
+    });
+  } else if (source === "imported") {
+    const imported = archiveData.imported_kernel;
+    status = imported ? "Imported lifecycle evidence · " + imported.origin + " · " + imported.id : "Imported evidence unavailable";
+    comparisonText = imported
+      ? imported.telemetry_issue ? "Inconclusive telemetry. " + imported.telemetry_issue : "No comparable object was recorded for this technique."
+      : "Start the dashboard with a finalized lifecycle analysis run to view imported evidence.";
+    if (imported) {
+      const rows = imported.findings[technique] || [];
+      for (const result of rows) {
+        const f = result.raw_output;
+        const object = process ? "PID " + f.pid : "Module " + f.module;
+        conventional.push(object + " · absent from " + (f.missing_from || ["/proc"]).join(", "));
+        independent.push(object + " · " + f.event + " · kernel clock " + f.ts_ns + " ns");
+        messages.push((result.observation === "confirmed" ? "Corroborated: " : "Candidate: ") + result.notes);
+      }
+      if (rows.length && !imported.telemetry_issue) {
+        const confirmed = rows.filter(result => result.observation === "confirmed").length;
+        comparisonText = confirmed ? confirmed + " corroborated discrepancy record(s). Other candidates require independent review."
+          : "Candidate records require independent corroboration.";
+      }
+      if (imported.corroboration_issue) messages.push(imported.corroboration_issue);
+      supporting = [detail("Imported evidence and provenance", [imported.journal, imported.journal_sha256,
+        imported.corroboration, imported.manifest_sha256].filter(Boolean).join("\n"))];
     }
-    excerpts = guide.tools;
-  } else if (kernelStep === 4) {
-    const result = verdict(guide.finding.overall_status);
-    const outcome = result === "PARTIAL" && guide.tools.some(line => line.startsWith("Related chkrootkit"))
-      ? "A related warning was recorded without attribution to the hidden process."
-      : result === "MISSED" ? "The archived comparison did not attribute a tool finding to this case." : null;
-    grid.append(evidenceColumn("Archived verdict · " + result, outcome ? [outcome] : [], "See the archived finding."));
-    excerpts = guide.finding.notes.split("\n");
-  } else {
-    grid.append(evidenceColumn("Recorded cleanup", guide.after, missing));
-    excerpts = guide.after;
+  } else if (source === "live") {
+    const progress = job ? data.tracee_progress : null;
+    const records = job ? data.kernel : null;
+    const trial = records?.["tracee/" + job.settings.tracee + "/trial.json"];
+    const bcc = records?.["lifecycle/status.json"];
+    const runner = progress?.conventional;
+    const event = progress?.independent;
+    status = job ? explain(job, data.active) : "Live benign sensor observation";
+    subject = runner ? "Benign PID " + runner.pid : "Ordinary-process workload";
+    elapsed = typeof progress?.elapsed === "number" ? "Tracee elapsed · " + progress.elapsed.toFixed(1) + " s" : elapsed;
+    if (runner) conventional = [runner.command, "Started " + runner.started_at,
+      ...(runner.exited_at ? ["Exit " + runner.exit_code + " · " + runner.exited_at] : [])];
+    if (event) independent = [event.type + " · PID " + event.pid,
+      event.recorded_ns ? "Tracee timestamp · " + event.recorded_ns + " ns" : "Event timestamp unavailable",
+      "Seen " + event.seen_at];
+    else if (trial?.workload_line) independent = ["Matched event in events.jsonl · line " + trial.workload_line];
+    const match = runner && event && runner.pid === event.pid;
+    comparisonText = match ? "Same benign PID observed by the runner and Tracee. " +
+      (trial?.status === "NOT APPLICABLE" ? "Collection verified." : "Preview only until final evidence is available.")
+      : "A same-PID comparison needs both current-run observations.";
+    comparisonText += " This is a sensor check.";
+    if (match && trial?.status === "INCONCLUSIVE") comparisonText = "Same benign PID in the preview. Final Tracee collection is inconclusive.";
+    const phase = trial ? ({"NOT RUN": "Not run", "NOT APPLICABLE": "Benign event collection verified",
+      INCONCLUSIVE: "Inconclusive"}[trial.status] || trial.status) : job && ["failed", "interrupted"].includes(job.state)
+      ? "Run " + job.state : progress?.phase || "No current result";
+    tools[3] = kernelTool("Tracee", phase, "Live benign observation", [trial?.reason, "Signature readiness unverified."].filter(Boolean).join(" "),
+      typeof progress?.elapsed === "number" ? progress.elapsed.toFixed(1) + " s measured" : "Duration unavailable",
+      progress?.diagnostics || trial?.reason);
+    bccStatus = bcc ? `Custom BCC collector · ${bcc.status === "not-run" ? "blocked before collection" : bcc.status}` : "Custom BCC collector · no current result";
+    if (bcc?.reason) messages.push(bccStatus + " · " + bcc.reason);
+    if (progress) messages.push(progress.at + " · " + progress.phase);
+    if (trial) messages.push(trial.lost_events == null ? "Tracee loss count unavailable." : "Tracee reported " + trial.lost_events + " lost events.");
+    if (job && data.kernel_console) messages.push(data.kernel_console);
+    if (progress?.diagnostics) messages.push(progress.diagnostics);
   }
-  story.append(grid);
-  if (excerpts.length) story.append(detail("Recorded evidence", excerpts.join("\n")));
-  for (const [index, item] of steps.entries()) {
-    if (index === kernelStep) item.setAttribute("aria-current", "step");
-    else item.removeAttribute("aria-current");
+  byId("kernel-run").hidden = source !== "live";
+  byId("rootkit-evidence").replaceChildren(...supporting);
+  byId("kernel-subject").textContent = subject;
+  byId("kernel-elapsed").textContent = elapsed;
+  byId("kernel-status").textContent = status;
+  byId("kernel-console").textContent = messages.filter(Boolean).join("\n") || "No observations available for this source.";
+  byId("kernel-comparison").textContent = comparisonText || "Evidence unavailable.";
+  byId("kernel-bcc").hidden = !bccStatus;
+  byId("kernel-bcc").textContent = bccStatus;
+  byId("kernel-branches").replaceChildren(
+    evidenceColumn("Conventional view", conventional, "No conventional measurement available."),
+    evidenceColumn("Independent view", independent, "No independent observation available."),
+  );
+  const toolsPanel = byId("kernel-tools");
+  const open = new Set([...toolsPanel.querySelectorAll("details[open]")].map(item => item.dataset.label));
+  const focused = toolsPanel.contains(document.activeElement) ? document.activeElement.closest("details")?.dataset.label : null;
+  toolsPanel.replaceChildren(...tools);
+  for (const item of toolsPanel.querySelectorAll("details")) {
+    item.open = open.has(item.dataset.label);
+    if (focused === item.dataset.label) item.querySelector("summary").focus({preventScroll: true});
   }
-  next.textContent = kernelStep === steps.length - 1 ? "Restart walkthrough" : "Continue";
 }
 
 const timelineSteps = [
@@ -369,21 +430,10 @@ function chooseNetwork(mode) {
 for (const button of document.querySelectorAll("[data-network]")) button.addEventListener("click", () => chooseNetwork(button.dataset.network));
 for (const button of document.querySelectorAll("[data-technique]")) button.addEventListener("click", () => {
   technique = button.dataset.technique;
-  kernelStep = -1;
   for (const item of document.querySelectorAll("[data-technique]")) item.setAttribute("aria-pressed", item === button);
-  showKernelStory();
+  renderKernel();
 });
-for (const button of document.querySelectorAll("[data-kernel-step]")) button.addEventListener("click", () => {
-  kernelStep = Number(button.dataset.kernelStep);
-  showKernelStory();
-});
-byId("kernel-next").addEventListener("click", () => {
-  kernelStep = (kernelStep + 1) % byId("kernel-timeline").children.length;
-  showKernelStory();
-  const heading = byId("kernel-story").querySelector("h2");
-  heading.tabIndex = -1;
-  heading.focus();
-});
+byId("kernel-source").addEventListener("change", () => renderKernel());
 
 function explain(job, active) {
   if (!job) return active ? "Another experiment is active. Open it in Lab Tools or wait for it to finish." : "Ready to start.";
@@ -403,14 +453,7 @@ function refreshGuide() {
   showNetwork(data, selection);
   const kernel = data.selected?.mode === "kernel-observe" ? data.selected : null;
   const network = data.selected?.mode === networkMode ? data.selected : null;
-  const status = data.kernel?.["lifecycle/status.json"];
-  const stages = data.kernel?.["manifest.json"]?.stages;
-  const blocked = status?.status === "not-run" || Object.values(stages || {}).some(item => item.status === "NOT RUN");
-  byId("kernel-status").textContent = kernel && blocked ? "Blocked. " +
-    (status?.reason || Object.values(stages || {}).find(item => item.status === "NOT RUN")?.detail || "A collector prerequisite was unavailable.")
-    : kernel && status?.status === "inconclusive" ? `Custom BCC collector inconclusive. ${status.reason || "See its diagnostics."}`
-    : explain(kernel, data.active);
-  showTraceeObservation(kernel, data.tracee_progress, data.kernel);
+  renderKernel(data);
   byId("network-status").textContent = data.modes ? explain(network, data.active) :
     data.events.length ? "Observing the run started in the terminal." : "Waiting for the terminal runner.";
   for (const [scope, job] of [["kernel", kernel], ["network", network]]) {
@@ -419,6 +462,7 @@ function refreshGuide() {
     bar.querySelector('[data-action="start"]').disabled = !!data.active || requestPending;
     bar.querySelector('[data-action="continue"]').disabled = !active || job.state !== "waiting" || requestPending;
     bar.querySelector('[data-action="stop"]').disabled = !active || !["running", "waiting"].includes(job.state) || requestPending;
+    if (scope === "kernel") bar.querySelector('[data-action="continue"]').hidden = !active || job.state !== "waiting";
     if (scope === "network") {
       bar.querySelector('[data-action="start"]').hidden = active;
       bar.querySelector('[data-action="continue"]').hidden = !active || job.state !== "waiting";
@@ -426,37 +470,6 @@ function refreshGuide() {
     }
   }
   byId("report-context").textContent = data.selected ? modes[data.selected.mode] + " · " + data.selected.state : "Select a run in Lab Tools to review its reports.";
-}
-
-function showTraceeObservation(job, progress, records) {
-  const trial = records?.[`tracee/${job?.settings.tracee}/trial.json`];
-  const panel = byId("tracee-live");
-  panel.hidden = !job || (!progress && !trial);
-  if (panel.hidden) return;
-  const terminal = ["completed", "failed", "interrupted", "inconclusive"].includes(job.state);
-  const phase = trial ? ({"NOT RUN": "Tracee did not run", "NOT APPLICABLE": "Benign event collection verified",
-    INCONCLUSIVE: "Tracee collection inconclusive"}[trial.status] || trial.status)
-    : terminal ? `Run ${job.state}` : progress?.phase;
-  const elapsed = typeof progress?.elapsed === "number" ? `${progress.elapsed.toFixed(1)} s measured` : null;
-  byId("tracee-status").textContent = [phase, elapsed, progress?.at].filter(Boolean).join(" · ");
-  const conventional = progress?.conventional;
-  const independent = progress?.independent;
-  byId("tracee-views").replaceChildren(
-    evidenceColumn("Conventional process runner", conventional ? [
-      `PID ${conventional.pid} · ${conventional.command}`, `Started ${conventional.started_at}`,
-      ...(conventional.exited_at ? [`Exited ${conventional.exited_at} · code ${conventional.exit_code}`] : []),
-    ] : [], "No process-runner measurement in this feed."),
-    evidenceColumn("Independent Tracee observation", independent ? [
-      `${independent.type} · PID ${independent.pid}`,
-      independent.recorded_ns ? `Tracee timestamp ${independent.recorded_ns} ns` : "Tracee timestamp unavailable",
-      `Seen by collector ${independent.seen_at}`,
-    ] : [], trial?.workload_line ? `Recorded in events.jsonl at line ${trial.workload_line}. No live preview available.` : "No matching event in the live feed."),
-  );
-  byId("tracee-integrity").textContent = trial ? [trial.reason,
-    trial.lost_events == null ? "Loss count unavailable." : `Reported lost events ${trial.lost_events}.`,
-    "Security signature coverage was not verified.",
-  ].join(" ") : terminal ? "Final Tracee evidence unavailable." : "Live observations are provisional until the evidence bundle closes.";
-  byId("tracee-diagnostics").textContent = progress?.diagnostics || "No live diagnostic text available. See the run artifacts for the saved log.";
 }
 
 let previous = "";
@@ -484,6 +497,7 @@ function renderManager(data) {
   model = data;
   if (!managedStarted) {
     managedStarted = true;
+    byId("kernel-source").querySelector('[value="live"]').disabled = false;
     for (const item of document.querySelectorAll(".manager-only")) item.hidden = false;
     for (const key of data.modes) byId("mode").append(new Option(modes[key], key));
     for (const [key, value] of Object.entries(data.settings)) {
@@ -584,7 +598,7 @@ function selectRun(id) {
   selection = id;
   previous = "";
   if (lastData) {
-    lastData = {...lastData, selected: undefined, events: [], kernel: undefined, tracee_progress: undefined};
+    lastData = {...lastData, selected: undefined, events: [], kernel: undefined, tracee_progress: undefined, kernel_console: undefined};
     refreshGuide();
   }
   for (const key of ["network-evidence", "current-results", "kernel-run", "managed-evidence", "downloads"]) {
@@ -606,8 +620,9 @@ byId("history").addEventListener("change", event => {
     showView("network");
   }
   if (job?.mode.startsWith("kernel") && !job.mode.endsWith("preflight")) {
-    if (job.mode === "kernel-observe") byId("kernel-live").open = true;
-    else showView("rootkit");
+    byId("kernel-source").value = job.mode === "kernel-observe" ? "live" : "archive";
+    renderKernel();
+    showView("rootkit");
   }
 });
 for (const button of document.querySelectorAll("[data-action]")) {
