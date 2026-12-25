@@ -44,6 +44,12 @@ class Module2DemoTests(unittest.TestCase):
                          ["sources", "collect", "suricata", "zeek", "timing", "control", "compare", "limits", "save"])
         self.assertEqual([event["data"]["reconciliation"] for event in events if event["kind"] == "evidence"],
                          ["matched", "matched"])
+        beacon = next(event["data"] for event in events if event["kind"] == "evidence")
+        stamps = [datetime.fromtimestamp(stamp, timezone.utc).isoformat()
+                  for _, stamp in pcap_check_ins(demo.archive_paths("beacon")[0])]
+        self.assertEqual(beacon["request_times"], stamps)
+        self.assertEqual(beacon["pcap"], len(stamps))
+        self.assertGreaterEqual(events[-1]["data"]["elapsed_seconds"], 0)
         matrix = json.loads((output / "analysis/network-controls/comparison.json").read_text())
         self.assertEqual(len(matrix), 6)
         self.assertEqual([r["status"] for r in matrix if r["source"] != "beacon_detector"], ["not run"] * 4)
@@ -119,6 +125,7 @@ class Module2DemoTests(unittest.TestCase):
             self.assertIn("unix-command.enabled=no", command)
             self.assertIn("detect.sgh-mpm-caching=no", command)
             self.assertEqual(kwargs["timeout"], 210)
+            kwargs["stdout"].write(b"Fixture engine diagnostic.\n")
             rows = []
             for i, ((src, sport, dst, dport), stamp) in enumerate(pcap_check_ins(cwd / "capture.pcap"), 1):
                 fields = dict(flow_id=i, src_ip=src, src_port=sport, dest_ip=dst, dest_port=dport, proto="TCP",
@@ -135,9 +142,13 @@ class Module2DemoTests(unittest.TestCase):
         self.assertEqual(result.raw_output["visible_http"], 19)
         self.assertEqual(result.raw_output["logged_signals"], {"100001": 1})
         self.assertIs(result.status, DetectionStatus.DETECTED)
+        events = []
         with contextlib.redirect_stdout(io.StringIO()) as display:
-            demo.show_trial("suricata", path)
+            demo.show_trial("suricata", path, lambda kind, data: events.append((kind, data)))
         self.assertIn('"event_type": "alert"', display.getvalue())
+        self.assertEqual(events[0][0], "tool")
+        self.assertGreaterEqual(events[0][1]["elapsed_seconds"], 0)
+        self.assertEqual(events[0][1]["excerpts"]["diagnostics"], "Fixture engine diagnostic.")
         info["profile_hashes"]["rules_sha256"] = "changed"
         self.assertEqual(demo.reviewed_scope("suricata", info, review)["capability"], "unknown")
 

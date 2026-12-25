@@ -33,7 +33,7 @@
           <span class="entry-mark" aria-hidden="true">⇄</span><span><strong>Module 2 — HTTP Beaconing Detection Validation</strong><small>Follow benign lab traffic or replay the archived beacon capture.</small></span><span aria-hidden="true">↗</span>
         </button>
         <button type="button" class="entry" data-view="reports">
-          <span class="entry-mark" aria-hidden="true">≡</span><span><strong>Research Findings and Reports</strong><small>Read the recorded verdicts and open reports for the selected run.</small></span><span aria-hidden="true">↗</span>
+          <span class="entry-mark" aria-hidden="true">≡</span><span><strong>Module 3 — Research Findings and Reports</strong><small>Read the recorded verdicts and open reports for the selected run.</small></span><span aria-hidden="true">↗</span>
         </button>
       </div>
     </section>
@@ -88,48 +88,78 @@ processes.reconcile(task_view, proc_pids, now)</pre>
       <button type="button" data-view="reports">View findings</button>
     </section>
     <section id="network" hidden aria-labelledby="network-title">
+      <p class="scope">Module 2</p>
       <h1 id="network-title" tabindex="-1">HTTP Beaconing Detection Validation</h1>
-      <p class="lede">Trace what each tool saw, from the HTTP acknowledgement to the final detection verdict.</p>
       <div class="switch" aria-label="Network evidence source">
-        <button type="button" data-network="network-live" aria-pressed="true">Live benign lab</button>
+        <button type="button" data-network="network-localhost" aria-pressed="false">Localhost benign observation</button>
+        <button type="button" data-network="network-live" aria-pressed="true">Two-host benign observation</button>
         <button type="button" data-network="network-archive" aria-pressed="false">Archived positive beacon</button>
       </div>
-      <div class="network-layout">
-        <div class="topology-panel">
-          <p id="network-origin" class="scope"></p>
-          <div id="topology" class="topology"></div>
-          <p id="capture-status"></p>
-          <div id="network-counts" class="counts"></div>
-        </div>
-        <div class="stage-panel">
-          <p id="activity" role="status">Ready to choose a walkthrough.</p>
-          <p id="phase"></p>
-          <p id="network-status" class="run-status" role="status"></p>
+      <div class="kernel-toolbar">
           <div class="actions manager-only" data-guide="network" hidden>
             <button type="button" class="primary" data-action="start">Start</button>
             <button type="button" class="primary" data-action="continue">Continue</button>
             <button type="button" data-action="stop">Stop</button>
           </div>
+          <p id="network-status" class="run-status" role="status"></p>
+          <p id="network-elapsed"></p>
           <p id="network-message" role="status"></p>
-        </div>
       </div>
-      <ol id="network-timeline" class="timeline" aria-label="Network walkthrough"></ol>
-      <div id="network-checkpoints"></div>
-      <details><summary>Requests, tool details and evidence</summary><div id="network-evidence"></div></details>
+      <section class="topology-panel" aria-label="Network capture path">
+        <p id="network-origin" class="scope"></p>
+        <div id="topology" class="topology"></div>
+        <div class="network-capture-flow">
+          <p id="capture-status"></p>
+          <div><span>Suricata</span><span>Zeek</span></div>
+        </div>
+        <div id="network-counts" class="counts"></div>
+        <p id="network-reconciliation"></p>
+      </section>
+      <section class="network-timing" aria-labelledby="request-timeline-title">
+        <h2 id="request-timeline-title">HTTP request timeline</h2>
+        <label id="network-sample-label" hidden>Recording <select id="network-sample"></select></label>
+        <div id="network-requests"></div>
+        <p id="network-timing"></p>
+        <p>Regular requests can warrant investigation. Legitimate health checks can follow the same pattern.</p>
+      </section>
+      <h2>Defensive control observations</h2>
+      <div id="network-tools" class="kernel-tools"></div>
+      <section class="kernel-console" aria-labelledby="network-console-title">
+        <h2 id="network-console-title">Observation console</h2>
+        <p id="activity" role="status"></p>
+        <p id="phase"></p>
+        <pre id="network-console" aria-label="Network observation output"></pre>
+        <details><summary>Recent runner output</summary><pre id="network-runner-output"></pre></details>
+      </section>
+      <details><summary>How it works</summary>
+        <p>The client sends a request and the listener acknowledges it. The listener CSV records accepted requests and the PCAP records what crossed the capture interface.</p>
+        <p>Suricata inspects traffic with signatures. Zeek parses transactions and reports policy notices. The timing comparator measures the gaps between requests.</p>
+        <p>The capture runner checks that accepted requests were also recorded on the wire.</p>
+        <pre>observed = Counter(endpoint[0] for endpoint, _ in pcap_check_ins(capture_path, target, source, port))</pre>
+      </details>
+      <details><summary>Supporting evidence</summary><div id="network-evidence"></div></details>
+      <button type="button" data-view="reports">View findings</button>
     </section>
     <section id="reports" hidden aria-labelledby="reports-title">
+      <p class="scope">Module 3</p>
       <h1 id="reports-title" tabindex="-1">Research Findings and Reports</h1>
-      <p class="lede">Review the archived findings and the evidence from your selected run.</p>
-      <h2>Archived findings</h2>
-      <p>The archived HTTP verdict comes from the timing comparator. Suricata and Zeek results appear with the selected run.</p>
+      <p class="lede">Compare what existing controls recorded against the laboratory evidence for each technique.</p>
+      <label class="manager-only" hidden>Evidence run <select id="findings-run"><option value="">Historical research archive</option></select></label>
+      <section class="findings-panel" aria-labelledby="selected-findings-title">
+        <h2 id="selected-findings-title">Selected experiment</h2>
+        <p id="report-context" role="status"></p>
+        <dl id="findings-metadata"></dl>
+        <div id="current-results"></div>
+        <div id="downloads"></div>
+        <button type="button" data-action="report" class="manager-only" hidden disabled>Generate selected run’s reports</button>
+        <p id="report-message" role="status"></p>
+        <details><summary>Provenance and supporting evidence</summary><div id="findings-provenance"></div></details>
+      </section>
+      <h2>Historical research findings</h2>
       <div id="results"></div>
-      <h2>Selected run</h2>
-      <p id="report-context"></p>
-      <div id="current-results"></div>
-      <details><summary>How to interpret the results</summary><p>HTTP visibility records parsed traffic. A detection claim requires evidence tied to the transaction and a reviewed detector profile.</p></details>
-      <div id="downloads"></div>
-      <button type="button" data-action="report" class="manager-only" hidden disabled>Generate selected run’s reports</button>
-      <p id="report-message" role="status"></p>
+      <details><summary>Known validation gaps</summary>
+        <ul><li>Custom BCC compilation compatibility remains unresolved.</li><li>Tracee signature readiness is unverified.</li><li>Full defensive scan execution on Ubuntu and the latest Ubuntu–Kali network acceptance remain pending.</li></ul>
+      </details>
     </section>
     <section id="overview" hidden aria-labelledby="overview-title">
       <h1 id="overview-title" tabindex="-1">Lab Tools</h1>

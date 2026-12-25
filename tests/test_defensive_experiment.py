@@ -14,7 +14,7 @@ from docx import Document
 
 from detection import experiment, tracee_observe
 from detection.adapters.tracee_adapter import comparison_rows
-from detection.run_manifest import verified_run
+from detection.run_manifest import Run, verified_run, write_json
 
 ARCHIVE = experiment.ARCHIVE
 
@@ -123,10 +123,11 @@ class TraceeObservationTests(unittest.TestCase):
                     patch.object(tracee_observe, "wait_ready", return_value=counters()),
                     patch.object(tracee_observe, "owns_listener", return_value=True),
                     patch.object(tracee_observe, "scrape", return_value=end_metrics),
-                    patch.object(tracee_observe.time, "monotonic", side_effect=[0, 2]),
+                    patch.object(tracee_observe.time, "monotonic", side_effect=[0, 1, 3, 4]),
                 ):
                     info = tracee_observe.collect(output, "tracee", mode, 1, 1)
                 self.assertEqual(info["status"], status)
+                self.assertEqual(info["elapsed"], 4)
                 self.assertEqual(info["complete"], event_present)
                 self.assertEqual("--events" in calls[0], mode == "tuned")
                 self.assertIn("http-address=127.0.0.1:", " ".join(calls[0]))
@@ -156,6 +157,21 @@ class TraceeObservationTests(unittest.TestCase):
 
 
 class ExperimentTests(unittest.TestCase):
+    def test_report_preserves_benign_scanner_metadata_without_awarding_detection_credit(self):
+        run = Run(self.root / "baseline", "observe")
+        record = run.root / "baseline-tools/chkrootkit/status.json"
+        write_json(record, {"status": "completed", "elapsed": 41.5, "reason": "Fixture scanner completed.",
+                            "scope": "Host observations only. No technique-specific verdict.", "indicators": 1})
+        run.register("baseline-chkrootkit", record)
+        run.finish()
+        output = self.root / "reports"
+        self.assertEqual(self.invoke("report", output, "--from-run", run.root), 0)
+        document = Document(output / "reports/summary.docx")
+        text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+        self.assertIn("Fixture scanner completed.", text)
+        self.assertIn("41.5 s", text)
+        self.assertIn("No technique-specific verdict", text)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

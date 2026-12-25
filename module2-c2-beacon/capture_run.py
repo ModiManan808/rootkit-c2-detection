@@ -2,7 +2,6 @@
 
 import argparse
 import csv
-import os
 import shutil
 import signal
 import subprocess
@@ -154,14 +153,16 @@ def capture(output_dir: Path, duration: int, benign: bool, *, demo: bool = False
     if source:
         capture_filter += f" and host {source}"
 
+    listener = nullcontext(None) if distributed else local_listener(output_dir, show_requests)
     if use_dumpcap:
-        if not distributed or os.name != "posix":
-            raise ValueError("Managed packet capture requires the Ubuntu distributed lab.")
-        with defensive_capture(interface, capture_filter, capture_path):
+        if not benign or not sys.platform.startswith("linux"):
+            raise ValueError("Managed packet capture requires a benign Linux lab run.")
+        with listener as csv_path, defensive_capture(interface or str(conf.loopback_name), capture_filter, capture_path):
             if emit:
                 emit("capture", "started")
                 emit("activity", "Capturing packets and sending benign HTTP requests")
             acknowledged = benign_requests(gaps, target=target, source=source, port=port, headers=headers,
+                                            display_log=csv_path if csv_path and show_requests else None,
                                             observe=(lambda row: emit("request", row)) if emit else None)
             time.sleep(1)
         if emit:
@@ -170,12 +171,13 @@ def capture(output_dir: Path, duration: int, benign: bool, *, demo: bool = False
         with PcapReader(str(capture_path)) as packets:
             for packet in packets:
                 observe_packet(packet)
-        recorded = sum(1 for _ in pcap_check_ins(capture_path, target, source, port))
-        if not drained.is_set() or recorded != acknowledged:
+        observed = Counter(endpoint[0] for endpoint, _ in pcap_check_ins(capture_path, target, source, port))
+        recorded = sum(observed.values())
+        logged = {client: len(stamps) for client, stamps in read_csv(csv_path).items()} if csv_path else observed
+        if not drained.is_set() or recorded != acknowledged or observed != logged:
             raise ValueError(f"Managed capture did not reconcile: {recorded}/{acknowledged} requests or incomplete responses.")
         return
 
-    listener = nullcontext(None) if distributed else local_listener(output_dir, show_requests)
     with listener as csv_path, conf.L2listen(iface=interface or conf.loopback_name, filter=capture_filter) as socket:
         sniffer = AsyncSniffer(opened_socket=socket, started_callback=ready.set, prn=observe_packet if benign else None)
         sniffer.start()

@@ -43,12 +43,45 @@ class ExperimentManagerTests(unittest.TestCase):
                          "Readiness not established")
         self.assertEqual(readiness_view({"suricata": checks["suricata"]}, "completed")["summary"], "All prerequisites ready")
 
+    def test_reporting_requires_the_finalized_source_manifest_for_the_selected_run(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        manager = Experiments(Path(folder.name), Path.cwd())
+        self.addCleanup(manager.close)
+        key = manager.action({"action": "create", "mode": "network-archive"})["id"]
+        directory, job = manager.folder(key)
+        source = directory / "output/analysis"
+        source.mkdir(parents=True)
+        manifest = source / "manifest.json"
+        manifest.write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "no completed evidence manifest"):
+            manager.command(directory, job, report=True)
+        manifest.write_text(json.dumps({"id": "analysis", "ended_at": "2026-01-01T00:00:00+00:00"}), encoding="utf-8")
+        self.assertEqual(manager.command(directory, job, report=True)[-1], str(source))
+        self.assertEqual(manager.state(key)["findings_manifest"]["path"], "output/analysis/manifest.json")
+
     def test_closed_configuration_and_command_surface(self):
         for value in ({"endpoint": "8.8.8.8"}, {"interface": "rpcap://host"}, {"evidence_dir": ".."},
                       {"suricata_config": "/etc/suricata/../../private.yaml"}, {"port": True}, {"command": "echo"}):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 settings(value)
         self.assertEqual(settings({"port": 9876})["port"], 9876)
+
+    def test_localhost_run_uses_fixed_benign_runner_and_no_remote_arguments(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        manager = Experiments(Path(folder.name), Path.cwd())
+        self.addCleanup(manager.close)
+        key = manager.action({"action": "create", "mode": "network-localhost"})["id"]
+        directory, job = manager.folder(key)
+        for platform in ("win32", "linux"):
+            with self.subTest(platform=platform), patch.object(sys, "platform", platform):
+                command = manager.command(directory, job)
+                self.assertEqual(command[command.index("--mode") + 1], "live")
+                self.assertIn("--observe", command)
+                self.assertNotIn("--source", command)
+                self.assertNotIn("--automatic", command)
+                self.assertEqual("--managed-capture" in command, platform == "linux")
 
     def test_profile_from_another_port_does_not_establish_applicability(self):
         scope = {"source": "192.168.206.130", "target": "192.168.206.129"}

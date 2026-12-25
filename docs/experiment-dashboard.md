@@ -1,5 +1,7 @@
 # Experiment dashboard
 
+[Final Ubuntu–Kali acceptance and presentation guide](final-lab-acceptance.md)
+
 The dashboard evaluates existing defensive controls against labelled evidence. The previous Ubuntu–Kali run confirmed 13/13 HTTP acknowledgements and matching Kali CSV and Ubuntu PCAP requests. Captured checksum errors blocked evidence validation, so that run established communication and collection counts. Detection validation remains pending.
 
 ## Start the lab
@@ -37,7 +39,7 @@ PATH="/opt/zeek/bin:$PATH" .venv/bin/python demo/dashboard.py runs/dashboard --m
 
 1. Open **Lab Tools → Settings**, confirm the addresses, interface, port, and installed profile files, then save. Start with checksum correction enabled for your virtual interface. When correction is needed, the trial retains the raw PCAP, corrected copy, command, tool version, and hashes. Both defensive engines keep their checksum validation enabled.
 2. In **Lab Tools → Readiness and technical run controls**, select **Network tool readiness**, create the run, and start it. Open its `readiness.json`, effective Suricata configuration, Zeek inventory and loaded scripts, and the separate positive-control logs. The benign listener and capture checks have their own states.
-3. In **Network**, choose **Live benign lab** and click **Start**. Use **Continue** at presenter prompts and **Stop** to interrupt the runner. The panel shows the configured topology and actual acknowledgements. It fills the CSV and PCAP counts as that workload's evidence arrives. Open **Requests, tool details and evidence** for recorded details.
+3. In **Network**, choose **Two-host benign observation** and click **Start**. Use **Continue** at presenter prompts and **Stop** to interrupt the runner. The panel shows the configured topology and actual acknowledgements. It fills the CSV and PCAP counts as that workload's evidence arrives. Open each defensive tool card or **Supporting evidence** for the recorded details.
 4. Choose **Archived positive beacon** in Network to replay the saved capture. In **Kernel**, choose a technique and evidence source. Compare both recorded views on one screen. For a sensor trial select **Live benign observation → Start observation**. [Module 1 validation and evidence import](module1-live-validation.md)
 5. Open **Reports** to review archived findings and the selected run. Generate the four Word reports for a completed evidence run and download them from its report list. **Lab Tools → Run history** reopens past evidence. **Run artifacts** lists files inside the selected experiment directory.
 
@@ -80,3 +82,10 @@ On the actual VMs, confirm source and interface binding, the persistent listener
 The manual two-VM procedure and terminal observer remain available. [Manual two-VM guide](two-vm-setup.md)
 
 [Stabilization findings and exact Ubuntu–Kali acceptance steps](milestone-3-acceptance.md)
+
+## Phase B presentation checks
+
+- **Localhost benign observation** starts a local listener on `127.0.0.1:8765`. Kali is unnecessary for this mode. On Ubuntu, verify capture access with `dumpcap -L -i lo` (use `ip -br link` to confirm the loopback interface name). Leave the port free and choose **Start**, then **Continue**. Watch HTTP 204 acknowledgements and their timestamps during capture. The timeline switches to PCAP timestamps after collection. Check that all three counts match for each workload. Use the recording selector to revisit the health checks after the irregular workload.
+- **Two-host benign observation** uses the configured IPs, interface and listener port. Start the Kali service and the Ubuntu dashboard using the commands above. Verify the labelled endpoints, actual HTTP acknowledgements, listener transfer and capture reconciliation. If a checksum-corrected copy is used, compare the hashes in **Supporting evidence** with the raw and derived files in **Lab Tools → Run artifacts**.
+- **Archived positive beacon** replays the labelled recording and benign control. It shows captured timestamps and saved CSV rows. Live acknowledgement counts are unavailable in this mode. Use the recording selector to compare the two samples.
+- In each mode, review the Suricata and Zeek cards for replay execution, HTTP visibility, logged records, policy applicability and verdict. Readiness positive controls remain under **Lab Tools**. Zero alerts and unverified policy applicability leave the research comparison inconclusive.

@@ -4,6 +4,7 @@ import csv
 import json
 from collections import Counter, defaultdict
 from pathlib import Path
+from sys import float_info
 
 from detection.adapters import suricata_adapter, zeek_adapter
 from detection.beacon_detector import MIN_INTERVALS, pcap_check_ins, read_csv, run as timing_detector
@@ -130,6 +131,9 @@ def trial_result(tool, path, origin):
             raise ValueError("Invalid collection state.")
         facts["collection"] = collection
         facts["exit_code"] = trial.get("exit_code")
+        elapsed = trial.get("elapsed_seconds")
+        if type(elapsed) in (int, float) and 0 <= elapsed <= float_info.max:
+            facts["elapsed_seconds"] = elapsed
         if trial.get("tool") != tool or facts["label"] == "unknown":
             raise ValueError("Expected the selected tool and an explicit beacon or benign label.")
         network = trial.get("network")

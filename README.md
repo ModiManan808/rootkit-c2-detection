@@ -90,7 +90,7 @@ Implementation is complete for all three modules. The beacon, listener, capture,
 
 ### ✅ Module 2 — HTTP beaconing detection validation
 
-The mentor demonstration can show distributed benign HTTP across the Ubuntu and Kali host-only network. Its read-only browser observer also displays archived Module 1 evidence and the generated Word reports. [Two-VM setup and demonstration](docs/two-vm-setup.md)
+The mentor dashboard has three research pages. **Kernel** compares conventional and independent observations. **Network** follows benign traffic on localhost or the host-only network and replays the archived beacon recording. **Reports** compares the selected run with historical findings and provides the Word downloads. [Ubuntu–Kali acceptance and presentation guide](docs/final-lab-acceptance.md)
 
 The localhost experiment manager adds run controls, the persistent Kali listener, tool readiness, and per-run reports. [Experiment dashboard and mentor workflow](docs/experiment-dashboard.md)
 
@@ -108,8 +108,8 @@ The localhost experiment manager adds run controls, the persistent Kali listener
 - HTTP beaconing was `DETECTED` from the packet timing. [HTTP beaconing report](docs/reports/http_beaconing.docx) · [Combined summary](docs/reports/summary.docx)
 - Import offline Suricata and Zeek trial manifests with `analyze --suricata-trial` and `--zeek-trial`. Report generation adds a Module 2 table for visibility, attributed alerts, coverage gaps, and benign outcomes alongside the historical verdict. RITA is deferred pending eligible evidence. [Import and interpretation](docs/module2-control-validation.md#2-record-scope-and-import-the-tool-output)
 - A closed lifecycle journal can be imported into a separate Word section with telemetry validity, calibration provenance, and any independently corroborated observations. [Import a lifecycle journal](docs/lifecycle-cross-view.md#import-a-closed-journal-into-the-word-reports)
-- New per-run Word reports include the archived kernel walkthrough, HTTP topology and reconciliation figures when recorded, and separate control-comparison and evidence-provenance sections. Generate them from the dashboard's **Reports** view. [Dashboard guide](docs/experiment-dashboard.md) · [Final Ubuntu–Kali acceptance checklist](docs/milestone-3-acceptance.md)
-- These are experimental results scoped to the recorded lab conditions. Tracee 0.24.1 has separate out-of-box and tuned rows. Both are `NOT RUN` pending the author's Ubuntu trials. [Tracee protocol](docs/tracee-comparison.md)
+- Per-run Word reports include the archived kernel walkthrough, HTTP topology and reconciliation figures when recorded, and separate sections for control comparisons and evidence provenance. In **Reports**, choose a finished experiment with a finalized evidence manifest. [Dashboard guide](docs/experiment-dashboard.md) · [Final Ubuntu–Kali acceptance guide](docs/final-lab-acceptance.md)
+- These results apply to the recorded lab conditions. The author observed the fixed benign workload with Tracee 0.24.1 on Ubuntu. Signature readiness and separate out-of-box and tuned specimen comparisons remain unverified. [Tracee protocol](docs/tracee-comparison.md)
 - Both hiding behaviors map to Rootkit under Stealth in current Enterprise ATT&CK, which split the former Defense Evasion tactic. HTTP beaconing maps to Web Protocols under Command and Control. [T1014](https://attack.mitre.org/techniques/T1014/) · [ATT&CK v19 changes](https://attack.mitre.org/resources/updates/updates-april-2026/) · [T1071.001](https://attack.mitre.org/techniques/T1071/001/)
 
 ## How to run on Ubuntu

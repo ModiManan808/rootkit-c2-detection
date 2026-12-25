@@ -175,6 +175,7 @@ def live_workload(path, pid, parent_pid):
 def collect(directory, binary, mode, duration, ready_timeout, *, progress=None):
     directory.mkdir(parents=True)
     started = time.monotonic() if progress is not None else None
+    collection_started = None
     conventional = independent = None
     events_path = directory / "events.jsonl"
     log_path = directory / "tracee.log"
@@ -201,6 +202,8 @@ def collect(directory, binary, mode, duration, ready_timeout, *, progress=None):
         info.update(status="INCONCLUSIVE", command=command,
                     selection=selection[-1] if selection else "shipped defaults")
         publish("Starting Tracee")
+        collection_started = time.monotonic()
+        info["started_at"] = utc()
         with events_path.open("xb") as raw, log_path.open("xb") as log:
             with managed(command, stdout=raw, stderr=log, cwd=directory) as child:
                 before = wait_ready(child, port, ready_timeout, progress=publish if progress is not None else None)
@@ -250,6 +253,8 @@ def collect(directory, binary, mode, duration, ready_timeout, *, progress=None):
     except (OSError, ValueError, HTTPException, subprocess.SubprocessError, TrialError) as exc:
         info.update(status="INCONCLUSIVE", reason=str(exc))
     finally:
+        if collection_started is not None:
+            info.update(ended_at=utc(), elapsed=round(time.monotonic() - collection_started, 2))
         (directory / "trial.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
         if progress is not None:
             if independent is None and info.get("workload_line") is not None:

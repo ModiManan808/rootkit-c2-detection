@@ -9,7 +9,10 @@ import runpy
 import shutil
 import subprocess
 import sys
+import time
 from contextlib import closing
+from datetime import datetime, timezone
+from itertools import islice
 from hashlib import sha256
 from uuid import uuid4
 from dataclasses import dataclass
@@ -29,8 +32,8 @@ from detection.capture_provenance import (
 )
 from detection.correlation.network_controls import trial_result
 from detection.detection_result import EvidenceOrigin
-from detection.lab_network import HOST_ONLY, PORT, evidence_key, lab_pair, reconcile_remote
-from detection.run_manifest import fingerprint, write_json
+from detection.lab_network import HOST_ONLY, LOOPBACK, PORT, evidence_key, lab_pair, reconcile_remote
+from detection.run_manifest import fingerprint, utc, write_json
 
 ARCHIVE = ROOT / "docs/evidence"
 SAMPLES = {"beacon": "beacon_pcap", "benign": "benign_http"}
@@ -108,7 +111,7 @@ def reviewed_scope(tool, info, review, network=None):
     return dict(fallback, coverage_note=reason)
 
 
-def capture_trial(output, tool, label, info, review, *, sample=None, timeout=TIMEOUT):
+def capture_trial(output, tool, label, info, review, *, sample=None, timeout=TIMEOUT, emit=None):
     if sample is None:
         sample = Sample(label, label, "archived", *archive_paths(label))
     directory = output / "tool-runs" / f"{tool}-{sample.name}"
@@ -169,8 +172,14 @@ def capture_trial(output, tool, label, info, review, *, sample=None, timeout=TIM
         diagnostics = directory / "engine.log"
         try:
             with diagnostics.open("xb") as log:
-                completed = subprocess.run(command, cwd=directory, stdin=subprocess.DEVNULL, stdout=log,
-                                           stderr=subprocess.STDOUT, timeout=timeout)
+                if emit:
+                    emit("tool-attempt", {"tool": tool, "sample": sample.name, "version": info["version"], "at": utc()})
+                started = time.monotonic()
+                try:
+                    completed = subprocess.run(command, cwd=directory, stdin=subprocess.DEVNULL, stdout=log,
+                                               stderr=subprocess.STDOUT, timeout=timeout)
+                finally:
+                    trial["elapsed_seconds"] = round(time.monotonic() - started, 3)
                 trial["exit_code"] = completed.returncode
                 if completed.returncode != 0:
                     trial["reason"] = f"{NAMES[tool]} exited {completed.returncode}. See engine.log."
@@ -254,7 +263,15 @@ def show_trial(tool, manifest, emit=None):
         print(f"Engine diagnostics: {diagnostics}")
     print(f"Trial record: {manifest}")
     if emit:
-        emit("tool", {"row": result.to_dict(), "excerpts": excerpts})
+        if diagnostics:
+            try:
+                with Path(diagnostics).open("rb") as log:
+                    excerpts["diagnostics"] = log.read(2000).decode("utf-8", errors="replace").strip()
+            except OSError as exc:
+                excerpts["diagnostics"] = f"Engine diagnostics unavailable: {exc}"
+        trial = json.loads(manifest.read_text(encoding="utf-8"))
+        emit("tool", {"row": result.to_dict(), "excerpts": excerpts, "elapsed_seconds": trial.get("elapsed_seconds"),
+                      "at": utc()})
 
 
 def status_label(status):
@@ -413,7 +430,10 @@ def show_evidence(sample, emit=None):
                 "listener": None, "pcap": None, "issue": sample.error}
     try:
         if sample.pcap.is_file():
-            snapshot["pcap"] = sum(1 for _ in pcap_check_ins(sample.pcap, **sample.endpoints()))
+            requests = pcap_check_ins(sample.pcap, **sample.endpoints())
+            stamps = [stamp for _, stamp in islice(requests, 512)] if emit else []
+            snapshot["pcap"] = len(stamps) + sum(1 for _ in requests)
+            snapshot["request_times"] = [datetime.fromtimestamp(stamp, timezone.utc).isoformat() for stamp in stamps]
         if sample.listener.is_file():
             snapshot["listener"] = sum(map(len, read_csv(sample.listener).values()))
             snapshot["csv"] = sample.listener.read_text(encoding="utf-8")[:5000]
@@ -423,12 +443,17 @@ def show_evidence(sample, emit=None):
         print(f"  CSV {sample.listener}\n  PCAP {sample.pcap}")
         if sample.normalization:
             provenance = json.loads(sample.normalization.read_text(encoding="utf-8"))
+            snapshot["normalization"] = {key: provenance[key] for key in ("raw_sha256", "derived_sha256", "operation")}
             print(f"  Diagnostic replay copy {sample.replay_pcap}\n  Provenance {sample.normalization}"
                   f"\n  Raw SHA-256 {provenance['raw_sha256']}\n  Replay SHA-256 {provenance['derived_sha256']}")
     except (OSError, ValueError, csv.Error) as exc:
         presentation.result(f"{sample.name}: {exc}", "INCONCLUSIVE")
         snapshot["issue"] = str(exc)
     if emit:
+        diagnostics = sample.pcap.with_name("dumpcap.log")
+        if sample.origin == "live" and diagnostics.is_file():
+            with diagnostics.open("rb") as log:
+                snapshot["diagnostics"] = log.read(2000).decode("utf-8", errors="replace")
         snapshot["reconciliation"] = (
             "inconclusive" if snapshot["issue"] or not snapshot["pcap"] or snapshot["pcap"] != snapshot["listener"]
             else "matched"
@@ -444,6 +469,8 @@ def run(args):
     if args.review and not args.review.is_file():
         raise ValueError(f"Review file is unavailable: {args.review}")
     capture_options = {}
+    if args.managed_capture:
+        capture_options["managed"] = True
     network = None
     if args.mode == "distributed":
         source, target = lab_pair(args.source, args.endpoint, args.subnet)
@@ -460,7 +487,13 @@ def run(args):
     emit = presentation.observer(output) if args.observe else None
     args.emit = emit
     if emit:
-        emit("topology", {"mode": args.mode, **(network or {})})
+        args.observer_started = time.monotonic()
+        topology = network or {}
+        if args.mode == "live":
+            from scapy.all import conf
+
+            topology = {"source": LOOPBACK, "target": LOOPBACK, "port": PORT, "interface": str(conf.loopback_name)}
+        emit("topology", {"mode": args.mode, "started_at": utc(), **topology})
         capture_options["emit"] = emit
     calibration = output / "calibration.json"
     write_json(calibration, read_config(DEFAULT_CONFIG))
@@ -514,7 +547,7 @@ def run(args):
     ):
         stage(number, f"{NAMES[tool]} offline replay", explanation)
         timeout = args.suricata_timeout if tool == "suricata" else TIMEOUT
-        path = capture_trial(output, tool, primary.label, tools[tool], review, sample=primary, timeout=timeout)
+        path = capture_trial(output, tool, primary.label, tools[tool], review, sample=primary, timeout=timeout, emit=emit)
         manifests.append((tool, path))
         show_trial(tool, path, emit)
     stage(6, "The lab timing comparator",
@@ -534,7 +567,7 @@ def run(args):
             emit("phase", {"key": tool, "title": f"{NAMES[tool]} on the irregular control",
                            "why": "Compare the control's observed HTTP traffic with the tool's security findings."})
             emit("activity", f"Evaluating the irregular control with {NAMES[tool]}")
-        path = capture_trial(output, tool, control.label, info, review, sample=control, timeout=timeout)
+        path = capture_trial(output, tool, control.label, info, review, sample=control, timeout=timeout, emit=emit)
         manifests.append((tool, path))
         show_trial(tool, path, emit)
     show_timing(control, cutoff, emit)
@@ -609,8 +642,8 @@ def main(argv=None):
                 parser.error("distributed mode requires --source, --endpoint, --interface and either manual pauses or --automatic")
         elif any((args.source, args.endpoint, args.interface, args.automatic)):
             parser.error("network address and interface options require --mode distributed")
-        if not 1024 <= args.port <= 65535 or (args.managed_capture and not args.automatic):
-            parser.error("use an unprivileged port and enable --automatic for managed capture")
+        if not 1024 <= args.port <= 65535 or (args.managed_capture and args.mode != "live" and not args.automatic):
+            parser.error("use an unprivileged port and select live localhost or enable --automatic for managed capture")
         if not math.isfinite(args.suricata_timeout) or args.suricata_timeout <= 0:
             parser.error("--suricata-timeout must be a positive finite number")
         return run(args)
@@ -624,6 +657,9 @@ def main(argv=None):
             args.emit("activity", f"Demo stopped: {exc}")
         print(f"Demonstration could not finish: {exc}", file=sys.stderr)
         return 1
+    finally:
+        if getattr(args, "observer_started", None) is not None:
+            args.emit("run-ended", {"elapsed_seconds": round(time.monotonic() - args.observer_started, 2)})
 
 
 if __name__ == "__main__":

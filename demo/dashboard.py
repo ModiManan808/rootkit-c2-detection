@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 
 from detection.correlation.saved_evidence import beacon_finding, kernel_walkthrough, rootkit_findings
 from detection.correlation.lifecycle_evidence import import_journal
+from detection.beacon_detector import read_csv
 from detection.detection_result import EvidenceOrigin
 from detection.run_manifest import verified_run
 from demo.experiment_manager import Experiments
@@ -35,11 +36,13 @@ def archived():
                 break
             if match := re.search(r"still running \((\d+m \d+s) elapsed\)", line):
                 scan_checkpoint = match[1]
+    first_beacon = min(stamp for stamps in read_csv(ARCHIVE / "beacon_pcap_checkins.csv").values() for stamp in stamps)
     return {
         "rootkit": findings,
         "walkthroughs": walkthroughs,
         "stages": stages,
         "rkhunter_checkpoint": scan_checkpoint,
+        "beacon_started_at": first_beacon.isoformat(),
         "logs": {name: (ARCHIVE / name).read_text(encoding="utf-8", errors="replace")[:2500]
                  for name in ("auditd_module_load.log", "rkhunter_full_scan.log")},
         "beacon": beacon_finding(ARCHIVE / "beacon_pcap_checkins.csv", ARCHIVE / "beacon_pcap_run.pcap").to_dict(),

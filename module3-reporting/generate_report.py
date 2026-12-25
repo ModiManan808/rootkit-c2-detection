@@ -241,6 +241,8 @@ def network_references(document, findings):
         if facts.get("collection"):
             details.append(f"Execution {facts['collection']} (exit {facts.get('exit_code')}). "
                            f"Evidence {'verified' if facts['collection_valid'] else 'unverified'}.")
+        if "elapsed_seconds" in facts:
+            details.append(f"Measured offline replay attempt {facts['elapsed_seconds']:g} s.")
         if facts.get("coverage_note"):
             details.append(f"Profile scope {facts['coverage_note']}")
         if network := facts.get("network"):

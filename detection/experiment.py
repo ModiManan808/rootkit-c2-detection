@@ -269,12 +269,33 @@ def build_report(run, inputs, configuration, *, source=None):
     for tool in baseline:
         if tool in inputs:
             kernel_notes.append(f"{tool} evidence — {inputs[tool].as_posix()}")
+    for tool in ("auditd", "chkrootkit", "rkhunter"):
+        key = f"baseline-{tool}"
+        if key in inputs:
+            observed = json.loads(inputs[key].read_text(encoding="utf-8"))
+            duration = observed.get("elapsed")
+            window = observed.get("observation_window") or [observed.get("started_at"), observed.get("ended_at")]
+            kernel_notes.append(
+                f"{tool} selected benign observation — {observed.get('status', 'unrecorded')}. "
+                f"{observed.get('reason', '')} Duration: {f'{duration:g} s' if isinstance(duration, (int, float)) else 'unrecorded'}. "
+                f"Version: {observed.get('version') or 'unrecorded'}. "
+                f"Window: {' to '.join(str(value or 'unrecorded') for value in window)}. "
+                f"Indicators: {observed.get('indicators') if observed.get('indicators') is not None else 'unrecorded'}. "
+                f"{observed.get('scope') or 'Host observations only.'} Record {inputs[key].as_posix()}."
+            )
+            if observed.get("command"):
+                kernel_notes.append(f"{tool} recorded command: {' '.join(observed['command'])}.")
     if "tracee-benign" in inputs:
         info = json.loads(inputs["tracee-benign"].read_text(encoding="utf-8"))
         kernel_notes.append(f"Tracee benign observation ({info['mode']}) — {info['status']}. {info['reason']}")
         kernel_notes.append(f"Tracee {info['version']} · kernel {info['kernel']} · host BTF {info['btf']} · "
                             f"host kallsyms {info['kallsyms']} · measured lost events {info['lost_events']}. "
                             f"Observation record {inputs['tracee-benign'].as_posix()}.")
+        if isinstance(info.get("elapsed"), (int, float)):
+            kernel_notes.append(f"Tracee measured observation duration: {info['elapsed']:g} s.")
+        if info.get("workload_line") is not None:
+            kernel_notes.append(f"Tracee matched the benign exec for PID {info.get('workload_pid')} "
+                                f"in event log line {info['workload_line']}.")
     if "lifecycle-status" in inputs:
         observed = json.loads(inputs["lifecycle-status"].read_text(encoding="utf-8"))
         kernel_notes.append(f"Managed lifecycle observation — {observed['status']}. {observed.get('reason') or ''} "

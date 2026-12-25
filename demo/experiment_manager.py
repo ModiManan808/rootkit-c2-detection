@@ -22,7 +22,7 @@ DEFAULTS = {
     "suricata_config": "/etc/suricata/suricata.yaml", "suricata_rules": "/var/lib/suricata/rules/suricata.rules",
     "review": "", "tracee": "out-of-box", "normalize": True,
 }
-MODES = ("network-preflight", "network-archive", "network-live", "kernel-preflight", "kernel-archive", "kernel-observe", "kernel-baseline")
+MODES = ("network-preflight", "network-archive", "network-live", "network-localhost", "kernel-preflight", "kernel-archive", "kernel-observe", "kernel-baseline")
 ACTIVE = {"running", "waiting", "stopping"}
 ARTIFACTS = {".docx", ".log", ".csv", ".json", ".jsonl", ".yaml", ".rules", ".pcap", ".txt", ".zeek"}
 
@@ -142,7 +142,7 @@ class Experiments:
         pipeline = [sys.executable, "-u", str(self.project / "run_pipeline.py")]
         if report:
             source = out / "analysis" if mode.startswith("network-") else out
-            if mode.endswith("preflight") or not (source / "manifest.json").is_file():
+            if mode.endswith("preflight") or not (read_available(source / "manifest.json") or {}).get("ended_at"):
                 raise ValueError("This experiment has no completed evidence manifest for reporting.")
             return pipeline + ["report", str(directory / "report"), "--from-run", str(source)]
         if mode.startswith("kernel-"):
@@ -171,6 +171,12 @@ class Experiments:
                      "--subnet", config["subnet"]]
             if config["normalize"]:
                 args.append("--normalize-checksums")
+        if mode == "network-localhost":
+            args += ["--mode", "live"]
+            if sys.platform == "linux":
+                args.append("--managed-capture")
+                if config["normalize"]:
+                    args.append("--normalize-checksums")
         return args
 
     def action(self, body):
@@ -217,10 +223,12 @@ class Experiments:
             if operation not in ("start", "report") or self.active:
                 raise ValueError("Another experiment is active or the action is unsupported.")
             report = operation == "report"
-            if (report and (job["state"] not in {"completed", "inconclusive"} or (directory / "report").exists())
+            if (report and (job["state"] not in {"completed", "inconclusive", "failed", "interrupted"} or (directory / "report").exists())
                     or not report and job["state"] != "created"):
                 raise ValueError("The experiment state does not allow this action.")
             command = self.command(directory, job, report)
+            if report:
+                job["observation"] = {key: job.get(key) for key in ("state", "started", "finished", "detail", "exit")}
             env = dict(os.environ, LAB_MANAGED_STAGE="1", PYTHONIOENCODING="utf-8")
             child = subprocess.Popen(command, cwd=self.project, env=env, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
@@ -277,7 +285,7 @@ class Experiments:
                 state = "completed"
             elif manifest and manifest.get("status") == "INCONCLUSIVE":
                 state = "inconclusive"
-            elif manifest and manifest.get("status") == "PASS" and job["mode"] == "network-live" and job["activity"] == "start":
+            elif manifest and manifest.get("status") == "PASS" and job["mode"] in {"network-live", "network-localhost"} and job["activity"] == "start":
                 state = "inconclusive"
             else:
                 state = "failed"
@@ -340,6 +348,13 @@ class Experiments:
             files = sorted(path.relative_to(directory).as_posix() for path in directory.rglob("*")
                            if path.suffix in ARTIFACTS and path.is_file() and path.resolve().is_relative_to(directory))
             payload.update(selected=job, artifacts=files, events=read_available(events) or [])
+            manifest_path = "output/analysis/manifest.json" if job["mode"].startswith("network-") else "output/manifest.json"
+            if manifest_path in files and (manifest := read_available(directory / manifest_path)):
+                payload["findings_manifest"] = {key: manifest.get(key) for key in
+                                                ("id", "started_at", "ended_at", "environment", "status", "stages", "configuration")}
+                payload["findings_manifest"]["path"] = manifest_path
+            if job["mode"] in {"network-localhost", "network-live", "network-archive"}:
+                payload["network_console"] = tail(directory / "runner.log", 4096).decode("utf-8", errors="replace")
             if job["mode"].startswith("kernel"):
                 kernel = {}
                 for name in ("manifest.json", "lifecycle/status.json", "lifecycle/preflight.json", "tracee/preflight.json",

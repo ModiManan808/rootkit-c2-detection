@@ -37,10 +37,6 @@ function table(headers, rows, label) {
   return box;
 }
 
-function archivedRows(data) {
-  return data.map(finding => [finding.technique_name, "Archived", verdict(finding.overall_status)]);
-}
-
 function comparison(rows) {
   return table(["Control", "Sample", "Execution", "Evidence", "HTTP", "Security records", "Verdict", "Benign outcome"],
     rows.map(row => {
@@ -62,15 +58,46 @@ let archiveData;
 let technique = "process";
 let networkMode = "network-live";
 let lastData;
-let lastAck = "";
-let inspectedRun = "";
 let requestPending = false;
-let activeView = "home";
 
 function renderArchive(archive) {
   archiveData = archive;
-  byId("results").append(table(["Technique", "Evidence", "Verdict"], archivedRows([...archive.rootkit, archive.beacon]),
-    "Combined archived results"), detail("Archived HTTP timing findings", archive.beacon.notes));
+  const studies = [];
+  for (const [kind, guide] of Object.entries(archive.walkthroughs)) {
+    const finding = guide.finding;
+    const study = node("article");
+    study.className = "findings-panel";
+    study.append(node("h3", finding.technique_name), node("strong", verdict(finding.overall_status)));
+    const views = node("div");
+    views.className = "kernel-branches";
+    views.append(evidenceColumn("Conventional inventory", guide.conventional, "Inventory observation unavailable."),
+      evidenceColumn("Independent observations", guide.independent, "Independent observation unavailable."));
+    study.append(views, node("p", kind === "process"
+      ? "The independent records corroborate the hidden process. Related scanner warnings did not identify its PID."
+      : "The independent records corroborate the module load. A load record alone does not detect self-hiding."),
+    detail("Archived tool findings and source files", [...guide.tools, ...finding.evidence_paths].join("\n")));
+    studies.push(study);
+  }
+  const network = node("article");
+  network.className = "findings-panel";
+  network.append(node("h3", archive.beacon.technique_name), node("strong", verdict(archive.beacon.overall_status) + " by the timing comparator"),
+    node("p", "Listener and packet-capture counts agree by source. Repetitive timing can also occur in legitimate traffic."),
+    ...(archive.beacon_started_at ? [node("p", "First recorded listener request " + archive.beacon_started_at + " · loopback")] : []),
+    detail("Archived HTTP measurements and source files", [archive.beacon.notes, ...archive.beacon.evidence_paths].join("\n")));
+  const toolRows = Object.values(archive.walkthroughs).flatMap(({finding, tools}) => kernelToolNames.slice(0, 3).map(name => {
+    const key = name.toLowerCase();
+    const recorded = tools.find(line => line.startsWith(key + " ("));
+    const version = key === "rkhunter" ? finding.notes.match(/Archived tool context: rkhunter ([^.\s]+(?:\.\d+)*)(?:\.|\s)/)?.[1] : null;
+    const missed = finding.missed_by.includes(key);
+    return [name, version || "Unrecorded", finding.technique_name, "Saved output", recorded?.split("): ")[1] || "Unrecorded",
+      key === "auditd" ? "Module load rule" : "Host scan", missed ? "MISSED" : "Related signal only"];
+  }));
+  toolRows.push(...["Tracee", "Suricata", "Zeek"].map(name =>
+    [name, "Unrecorded", "No result in primary archive", "No result supplied", "Unavailable", "Unverified", "Unavailable"]));
+  byId("results").append(node("p", "The kernel archive does not record the exact host release or execution date."),
+    ...studies, network, table(
+    ["External control", "Version", "Evidence", "Execution", "Observation", "Scope", "Detection"],
+    toolRows, "Historical external controls"));
   renderKernel();
 }
 
@@ -250,196 +277,312 @@ function renderKernel(data = lastData) {
   }
 }
 
-const timelineSteps = [
-  ["collect", "Capture"], ["reconcile", "Match evidence"], ["suricata", "Suricata"],
-  ["zeek", "Zeek"], ["timing", "Timing"], ["compare", "Results"],
-];
-
-function observationRows(rows) {
-  const list = node("ul");
-  list.className = "observation-list";
-  for (const result of rows) {
-    const facts = result.raw_output || {};
-    const item = node("li");
-    const timing = result.source === "beacon_detector";
-    const parts = [];
-    if (!timing && facts.collection_valid && facts.expected_http != null) {
-      parts.push(`${facts.visible_http}/${facts.expected_http} HTTP`, `${facts.attributed.length} attributed security records`);
-    }
-    if (facts.control) parts.push(facts.control);
-    else if (timing && typeof facts.relative_stdev === "number") parts.push(`${(100 * facts.relative_stdev).toFixed(2)}% interval variation`);
-    item.append(node("strong", controls[result.source]), node("span", verdict(result.status)));
-    if (parts.length) item.append(node("small", parts.join(" · ")));
-    list.append(item);
-  }
-  return list;
+function networkElapsed(data, events) {
+  const done = events.findLast(event => event.kind === "run-ended")?.data.elapsed_seconds;
+  if (typeof done === "number") return done;
+  const job = data.selected?.mode === networkMode ? data.selected : null;
+  const topology = events.find(event => event.kind === "topology")?.data;
+  if (job?.activity === "report") return null;
+  const start = Date.parse(topology?.started_at || job?.started);
+  const stop = job?.finished ? Date.parse(job.finished) : Date.now();
+  return Number.isFinite(start) && stop >= start ? (stop - start) / 1000 : null;
 }
 
-function showNetwork(data, selected) {
-  const job = data.selected;
-  const belongs = job?.mode === networkMode;
-  const events = (!data.modes || belongs) ? data.events : [];
+function networkEvents(data) {
+  return !data.modes || data.selected?.mode === networkMode ? data.events : [];
+}
+
+function updateNetworkElapsed() {
+  if (!lastData) return;
+  const value = networkElapsed(lastData, networkEvents(lastData));
+  byId("network-elapsed").textContent = value === null ? "Elapsed time unavailable" : value.toFixed(1) + " s elapsed";
+}
+
+function requestTimeline(sample, requests) {
+  const panel = byId("network-requests");
+  const captured = sample?.request_times?.length;
+  const times = (captured ? sample.request_times : requests.map(row => row.timestamp))
+    .filter(time => Number.isFinite(Date.parse(time))).sort();
+  if (!times.length) {
+    panel.replaceChildren(node("p", "Request timestamps will appear when captured evidence is available."));
+    return;
+  }
+  const start = Date.parse(times[0]);
+  const span = Date.parse(times.at(-1)) - start;
+  const track = node("div");
+  track.className = "request-track";
+  track.setAttribute("role", "img");
+  track.setAttribute("aria-label", times.length + " captured requests across " + (span / 1000).toFixed(2) + " seconds");
+  for (const stamp of times) {
+    const point = node("span");
+    point.style.left = (span ? 100 * (Date.parse(stamp) - start) / span : 0) + "%";
+    point.title = stamp;
+    track.append(point);
+  }
+  const source = captured ? "captured request" : "acknowledged request";
+  const range = node("p", times.length + " " + source + (times.length === 1 ? " timestamp" : " timestamps") +
+    (captured ? " (UTC)." : " before PCAP reconciliation (UTC)."));
+  replaceNetworkDetails(panel, [track, range, detail("Request timestamps", times.join("\n"))]);
+}
+
+function networkToolCard(tool, observation, attempt, final, isRunning) {
+  const card = node("article");
+  const row = final || observation?.row;
+  const facts = row?.raw_output;
+  const engine = controls[tool];
+  const version = facts?.version || attempt?.version;
+  const duration = observation?.elapsed_seconds;
+  const exec = facts?.exit_code == null ? (facts?.collection || (attempt ? "incomplete" : "not-run"))
+    : (facts.exit_code === 0 ? "exit 0" : "failed (exit " + facts.exit_code + ")");
+  const state = !row && isRunning && attempt ? "Replay requested" : exec.replaceAll("-", " ");
+  card.append(node("h3", engine), node("small", version || "Version unavailable"),
+    node("strong", "Execution: " + state),
+    node("p", "Replay evidence: " + (facts?.collection_valid ? "verified" : "unverified")),
+    node("p", "HTTP visibility: " + (facts?.collection_valid && facts.expected_http != null
+      ? facts.visible_http + "/" + facts.expected_http : "unverified")),
+    node("p", "Security records: " + (facts?.collection_valid ? facts.raw_alerts + " logged, " + facts.attributed.length + " attributed" : "unverified")),
+    node("p", "Policy applicability: " + ({configured: "reviewed", "not-configured": "not configured"}[facts?.capability] || "unverified")),
+    node("strong", "Verdict: " + (row ? verdict(row.status) : "awaiting evidence")),
+    node("small", typeof duration === "number" ? duration.toFixed(2) + " s replay attempt" : "Replay duration unavailable"));
+  const evidence = [
+    row?.notes, facts?.coverage_note,
+    facts?.capture_sha256 && "Capture SHA-256 " + facts.capture_sha256,
+    facts?.raw_capture_sha256 && "Original capture SHA-256 " + facts.raw_capture_sha256,
+    facts?.configuration_sha256 && "Configuration SHA-256 " + facts.configuration_sha256,
+    row?.evidence_path,
+    ...Object.entries(observation?.excerpts || {}).map(([kind, value]) => kind + "\n" + value),
+  ].filter(Boolean);
+  if (evidence.length) card.append(detail(engine + " output and provenance", evidence.join("\n\n")));
+  return card;
+}
+
+function replaceNetworkDetails(panel, nodes) {
+  const open = new Set([...panel.querySelectorAll("details[open]")].map(item => item.dataset.label));
+  const focused = panel.contains(document.activeElement) ? document.activeElement.closest("details")?.dataset.label : null;
+  panel.replaceChildren(...nodes);
+  for (const item of panel.querySelectorAll("details")) {
+    item.open = open.has(item.dataset.label);
+    if (focused === item.dataset.label) item.querySelector("summary").focus({preventScroll: true});
+  }
+}
+
+function showNetwork(data) {
+  const job = data.selected?.mode === networkMode ? data.selected : null;
+  const events = networkEvents(data);
   const read = kind => events.filter(event => event.kind === kind).map(event => event.data);
   const recorded = read("topology").at(-1);
-  const archived = (data.modes && networkMode === "network-archive") || recorded?.mode === "archived";
-  const config = job?.settings || data.settings;
-  const topology = recorded || (data.modes && !archived ? {
-    source: config.source, target: config.endpoint, port: config.port, interface: config.interface,
-  } : {});
-  const currentPhase = read("phase").at(-1);
-  const waiting = job?.state === "waiting" && belongs;
-  const nextPhase = waiting ? read("next").at(-1) : null;
-  const busy = belongs ? job.state === "running" : !data.modes;
-  const capturing = !archived && busy && read("capture").at(-1) === "started";
-  const archivedSample = read("phase").some(phase => phase.key === "control") ? "benign" : "beacon";
-  const sampleName = read("sample").at(-1) || (archived ? archivedSample : null);
+  const archived = networkMode === "network-archive";
+  const distributed = networkMode === "network-live";
+  const config = job?.settings || data.settings || {};
+  const topology = recorded || (distributed ? {source: config.source, target: config.endpoint, port: config.port, interface: config.interface} : {});
+  const activePhase = read("phase").at(-1);
+  const waiting = job?.state === "waiting";
+  const next = waiting ? read("next").at(-1) : null;
+  const busy = job?.state === "running" || !data.modes && !!recorded && !read("run-ended").length;
+  const activeSample = read("sample").at(-1) || (archived ? (read("phase").some(phase => phase.key === "control") ? "benign" : "beacon") : null);
   const samples = read("evidence");
-  const sample = sampleName ? samples.findLast(item => item.sample === sampleName) : samples.at(-1);
-  const requests = read("request");
-  const lastSample = events.findLastIndex(event => event.kind === "sample");
-  const currentRequests = lastSample < 0 ? requests : events.slice(lastSample).filter(event => event.kind === "request").map(event => event.data);
-  const ack = !archived && currentRequests.at(-1);
-  const ackKey = ack ? selected + "/" + ack.timestamp : "";
-  const pulse = Boolean(capturing && ackKey && lastAck !== ackKey && inspectedRun === selected && activeView === "network");
-  lastAck = ackKey;
-  inspectedRun = selected;
-  const endpoints = byId("topology");
-  const first = topology.source ? ["Ubuntu", topology.source] : ["Loopback client", recorded || archived ? "127.0.0.1" : "Local capture"];
-  const last = topology.target ? ["Kali HTTP listener", topology.target + ":" + (topology.port ?? 8765)] : ["Loopback listener", "127.0.0.1:8765"];
-  const endpoint = ([name, address]) => {
+  const picker = byId("network-sample");
+  const manual = picker.value;
+  const available = new Set(samples.map(item => item.sample));
+  picker.replaceChildren(new Option("Follow current recording", ""));
+  for (const sample of available) picker.add(new Option(sample === "beacon" ? "Labelled beacon" : sample.replaceAll("-", " "), sample));
+  picker.value = available.has(manual) ? manual : "";
+  byId("network-sample-label").hidden = !available.size;
+  const sampleName = picker.value || activeSample;
+  const sample = samples.findLast(item => item.sample === sampleName);
+  const requests = [];
+  let group = null;
+  let captureState = null;
+  for (const event of events) {
+    if (event.kind === "sample") group = event.data;
+    if (event.kind === "request" && group === sampleName) requests.push(event.data);
+    if (event.kind === "capture" && group === sampleName) captureState = event.data;
+  }
+  const capturing = !archived && busy && sampleName === activeSample && !sample && captureState === "started";
+  const ack = !archived && requests.at(-1);
+  const address = archived ? "Saved loopback recording" : distributed ? topology.source || "Address unavailable" : "127.0.0.1";
+  const target = archived ? "Saved HTTP listener" : distributed ? topology.target || "Address unavailable" : "127.0.0.1";
+  const port = topology.port || (!archived && !distributed ? 8765 : null);
+  const endpoint = (label, value) => {
     const item = node("div");
     item.className = "endpoint";
-    item.append(node("strong", name), node("small", address));
+    item.append(node("strong", label), node("small", value));
     return item;
   };
   const arrow = node("div");
-  arrow.className = "protocol" + (pulse ? " ack" : "");
-  arrow.append(node("span", archived ? "Recorded HTTP →" : "HTTP POST →"));
-  if (ack) arrow.append(node("span", "← HTTP " + ack.status));
-  endpoints.replaceChildren(endpoint(first), arrow, endpoint(last));
-  const finished = ["completed", "inconclusive", "interrupted", "failed"].includes(job?.state) ||
-    (!data.modes && read("activity").at(-1)?.startsWith("Demo "));
-  byId("network-origin").textContent = archived ? (sampleName === "benign" ? "Archived benign control" : "Archived positive beacon") + " · offline replay" :
-    sampleName ? `${finished ? "Recorded" : "Live"} benign workload · ${sampleName.replaceAll("-", " ")}` :
-    recorded || belongs ? "Live benign run" : "Configured benign lab";
-  byId("capture-status").textContent = archived ? "Saved loopback capture · offline analysis" :
-    capturing ? "Capturing on " + (topology.interface || "the loopback interface") :
-    sample ? "Capture available for evidence checks" : "Capture has not started.";
-  const counts = [
-    ["HTTP acknowledgements", archived || !requests.length && !capturing ? "—" : currentRequests.length],
-    ["Listener CSV", sample?.listener ?? "—"], ["Captured requests", sample?.pcap ?? "—"],
-  ];
-  const counters = byId("network-counts");
-  counters.replaceChildren();
-  for (const [label, value] of counts) {
+  arrow.className = "protocol";
+  arrow.append(node("span", archived ? "Recorded HTTP" : "HTTP POST \u2192"));
+  if (ack) arrow.append(node("span", "\u2190 HTTP " + ack.status));
+  byId("topology").replaceChildren(
+    endpoint(distributed ? "Ubuntu client" : "Local client", address), arrow,
+    endpoint(distributed ? "Kali listener" : "Local listener", port ? target + ":" + port : target));
+  byId("network-origin").textContent = archived ? "Archived evidence \u00b7 " + (sampleName === "benign" ? "Benign control" : "Labelled beacon") :
+    (distributed ? "Two-host benign observation" : "Localhost benign observation") + (sampleName ? " \u00b7 " + sampleName.replaceAll("-", " ") : "");
+  const iface = topology.interface ? " \u00b7 " + topology.interface : "";
+  byId("capture-status").textContent = archived ? "Saved packet capture" : (capturing ? "Packet capture active" :
+    sample?.pcap != null ? "Packet capture recorded" : "Packet capture awaiting evidence") + iface;
+  const counts = [["HTTP acknowledgements", archived || !requests.length && !capturing ? "\u2014" : requests.length],
+    ["Captured requests", sample?.pcap ?? "\u2014"], ["Listener CSV requests", sample?.listener ?? "\u2014"]];
+  byId("network-counts").replaceChildren(...counts.map(([label, value]) => {
     const metric = node("p");
     metric.append(node("strong", value), document.createTextNode(label));
-    counters.append(metric);
-  }
+    return metric;
+  }));
+  byId("network-reconciliation").textContent = sample?.reconciliation === "matched" ? "Listener and capture counts agree." :
+    sample?.reconciliation === "inconclusive" ? "Reconciliation inconclusive. " + (sample.issue || "Counts did not establish a match.") : "";
+  requestTimeline(sample, requests);
+  const timing = read("timing").filter(row => row.sample === sampleName);
+  byId("network-timing").textContent = timing.length ? timing.map(row => {
+    const f = row.raw_output || {};
+    if (typeof f.relative_stdev !== "number") return "Timing comparator: " + verdict(row.status) + ". " + (row.notes || "");
+    const outcome = sample?.label === "benign" ? {detected: "Flag on a benign workload", missed: "Expected benign negative"}[row.status] : null;
+    return "Timing comparator: " + (outcome || verdict(row.status)) + ". " + f.check_ins + " requests, " +
+      f.mean_seconds.toFixed(2) + " s mean gap, " + (100 * f.relative_stdev).toFixed(2) + "% relative variation (cutoff " +
+      (100 * row.cutoff).toFixed(2) + "%).";
+  }).join(" ") : "Timing comparison awaiting evidence.";
 
-  const activity = byId("activity");
-  const phase = currentPhase || (belongs ? null : {title: archived ? "Replay the archived positive beacon" : "Run the benign HTTP workload"});
-  const activityText = read("activity").at(-1);
-  const headline = (belongs && ["failed", "interrupted"].includes(job.state) ? activityText : null)
-    || (waiting ? nextPhase?.title : phase?.title) || activityText || "Waiting for observations";
-  if (activity.textContent !== headline) activity.textContent = headline;
-  byId("phase").textContent = waiting
-    ? "Paused for the presenter. " + (nextPhase?.why || "Continue when you are ready for the next stage.")
-    : phase?.why || (!belongs && "Start to follow the evidence step by step." || "");
-
-  const timeline = byId("network-timeline");
-  timeline.replaceChildren();
-  const tools = read("tool");
-  const timing = read("timing");
+  const observations = read("tool");
+  const attempts = read("tool-attempt");
   const matrix = read("matrix").at(-1);
-  const currentKey = currentPhase?.key === "control" ? "collect" : currentPhase?.key;
-  const reached = {
-    collect: !!sample, reconcile: sample?.reconciliation,
-    suricata: tools.some(item => item.row.source === "suricata" && item.row.raw_output.sample === sampleName),
-    zeek: tools.some(item => item.row.source === "zeek" && item.row.raw_output.sample === sampleName),
-    timing: timing.some(row => row.sample === sampleName), compare: !!matrix,
-  };
-  for (const [key, label] of timelineSteps) {
-    const item = node("li", label);
-    if (currentKey === key) item.setAttribute("aria-current", "step");
-    if (reached[key]) item.classList.add("recorded");
-    timeline.append(item);
-  }
-  const outcome = byId("network-checkpoints");
-  outcome.replaceChildren();
-  if (sample?.reconciliation) outcome.append(node("p", sample.reconciliation === "matched"
-    ? "Listener and capture counts agree for " + sample.sample.replaceAll("-", " ") + "."
-    : sample.issue || "Listener and capture evidence could not be reconciled."));
-  if (matrix) {
-    outcome.append(node("h2", "Control comparison"));
-    for (const sample of samples) {
-      const rows = matrix.filter(row => (row.raw_output.sample || row.raw_output.label) === sample.sample);
-      if (!rows.length) continue;
-      const origin = sample.origin === "live" ? "Lab observation" : "Archived evidence";
-      const label = sample.label === "beacon" ? "positive beacon" : sample.sample === "benign" ? "benign control" : sample.sample.replaceAll("-", " ");
-      outcome.append(node("h3", `${origin} · ${label}`), observationRows(rows));
-    }
-    outcome.append(node("p", "Seeing HTTP confirms visibility. Detection also requires applicable coverage and an attributable finding."));
-  } else {
-    const observed = tools.filter(item => item.row.raw_output.sample === sampleName).map(item => item.row);
-    const sampleTiming = timing.filter(row => row.sample === sampleName).map(row => ({
-      ...row, source: "beacon_detector", raw_output: {...row.raw_output,
-        control: sample?.label === "benign" ? {detected: "false positive", missed: "expected negative"}[row.status] : null},
-    }));
-    if (observed.length || sampleTiming.length) outcome.append(node("h2", "Recorded observations"), observationRows([...observed, ...sampleTiming]));
-  }
+  replaceNetworkDetails(byId("network-tools"), ["suricata", "zeek"].map(tool => networkToolCard(tool,
+    observations.findLast(item => item.row.source === tool && item.row.raw_output.sample === sampleName),
+    attempts.findLast(item => item.tool === tool && item.sample === sampleName),
+    matrix?.find(item => item.source === tool && (item.raw_output.sample || item.raw_output.label) === sampleName), busy)));
+  const activity = read("activity");
+  byId("activity").textContent = next?.title || activity.at(-1) || activePhase?.title || "Waiting for observations.";
+  byId("phase").textContent = next?.why || activePhase?.why || "";
+  const latest = observations.filter(item => item.row.raw_output.sample === sampleName).map(item =>
+    [item.at, controls[item.row.source], item.row.notes, item.excerpts?.diagnostics].filter(Boolean).join(" "));
+  const notes = [...requests.slice(-2).map(row => row.timestamp + " \u00b7 HTTP " + row.status + " from " + row.target),
+    sample?.diagnostics, ...latest, timing.length ? byId("network-timing").textContent : null, sample?.issue, job?.detail];
+  const runner = job ? data.network_console?.trim() : "";
+  byId("network-runner-output").textContent = runner || "No runner output available.";
+  byId("network-console").textContent = notes.filter(Boolean).join("\n") ||
+    (job?.state === "failed" && runner ? runner.split("\n").at(-1) : "No observations recorded for this selection.");
+  updateNetworkElapsed();
 
-  const area = byId("network-evidence");
-  const focused = area.contains(document.activeElement) ? document.activeElement.closest("details")?.dataset.label : null;
-  const expanded = new Set([...area.querySelectorAll("details[open]")].map(item => item.dataset.label));
-  const fragment = document.createDocumentFragment();
-  if (matrix) fragment.append(comparison(matrix));
-  if (requests.length) {
-    fragment.append(node("h3", "Observed HTTP responses"));
-    fragment.append(table(["Recorded time (UTC)", "Source", "Endpoint", "Status"],
-      currentRequests.slice(-5).reverse().map(row => [row.timestamp, row.source, row.target, row.status]), "Recent HTTP responses"));
-    fragment.append(detail("All observed HTTP responses", requests.map(row =>
-      `${row.timestamp}  ${row.source} → ${row.target}  HTTP ${row.status}`).join("\n")));
+  const evidence = [];
+  if (matrix) evidence.push(comparison(matrix));
+  if (sample?.csv) evidence.push(detail("Listener CSV", sample.csv));
+  if (sample?.normalization) evidence.push(detail("Checksum reconciliation provenance", [
+    sample.normalization.operation, "Original SHA-256 " + sample.normalization.raw_sha256,
+    "Derived SHA-256 " + sample.normalization.derived_sha256,
+  ].join("\n")));
+  if (requests.length) evidence.push(detail("HTTP acknowledgements", requests.map(row =>
+    row.timestamp + " " + row.source + " \u2192 " + row.target + " HTTP " + row.status).join("\n")));
+  replaceNetworkDetails(byId("network-evidence"), evidence);
+}
+
+function finalized(job) {
+  return job && ["completed", "inconclusive", "failed", "interrupted"].includes((job.observation || job).state)
+    && !job.mode.endsWith("preflight");
+}
+
+function renderFindings(data) {
+  const selector = byId("findings-run");
+  const choices = (data.jobs || []).filter(finalized);
+  const options = [new Option("Historical research archive", ""), ...choices.map(job =>
+    new Option(modes[job.mode] + " · " + job.created.slice(0, 10) + " · " + (job.observation || job).state, job.id))];
+  if (selector.options.length !== options.length ||
+      options.some((option, index) => selector.options[index]?.text !== option.text || selector.options[index]?.value !== option.value)) {
+    selector.replaceChildren(...options);
   }
-  for (const sample of samples) {
-    fragment.append(node("h3", `${sample.origin} ${sample.label} · ${sample.sample.replaceAll("-", " ")}`));
-    const counts = node("div");
-    counts.className = "counts";
-    for (const [key, label] of [["listener", "Listener requests"], ["pcap", "PCAP requests"]]) {
-      const count = node("p");
-      count.append(node("strong", sample[key] ?? "—"), document.createTextNode(label));
-      counts.append(count);
+  selector.value = choices.some(job => job.id === selection) ? selection : "";
+  const job = data.selected;
+  const metadata = byId("findings-metadata");
+  const results = byId("current-results");
+  const provenance = byId("findings-provenance");
+  metadata.replaceChildren();
+  results.replaceChildren();
+  provenance.replaceChildren();
+  if (!finalized(job) && !(!data.modes && data.events.length)) {
+    byId("report-context").textContent = job || selection ? "A finished experiment is required for selected-run findings."
+      : "Historical evidence is shown below. Choose a finished run to review its measurements or generate reports.";
+    return;
+  }
+  const observation = job?.observation || job;
+  const manifest = data.findings_manifest;
+  const archived = job?.mode.endsWith("archive") || data.events.some(event => event.kind === "topology" && event.data.mode === "archived");
+  const env = manifest?.environment;
+  byId("report-context").textContent = !job ? "Evidence from the terminal observer." :
+    modes[job.mode] + " · " + (observation.state === "inconclusive" ? "Execution ended with inconclusive evidence" :
+      "Execution " + observation.state) + (observation.detail ? ". " + observation.detail : "");
+  for (const [label, value] of [
+    ["Evidence origin", archived ? "Archived inputs · offline replay" : "Fresh benign observation"],
+    ["Source run", job?.id || manifest?.id || "Unrecorded"],
+    ["Execution started", observation?.started || manifest?.started_at || "Unrecorded"],
+    ["Replay or collection environment", env?.platform || [env?.system, env?.kernel].filter(Boolean).join(" ") || "Unrecorded"],
+    ["Evidence completeness", manifest?.ended_at ? "Manifest finalized. See the collection and tool results below." :
+      "No finalized evidence manifest available here"],
+  ]) metadata.append(node("dt", label), node("dd", value));
+
+  if (!job || job.mode.startsWith("network")) {
+    const rows = data.events.findLast(event => event.kind === "matrix")?.data || [];
+    const attempts = data.events.filter(event => event.kind === "tool").map(event => event.data);
+    const values = (rows.length ? rows : attempts.map(attempt => attempt.row))
+      .filter(row => ["suricata", "zeek"].includes(row.source)).map(row => {
+        const f = row.raw_output;
+        const attempt = attempts.find(item => item.row.source === row.source && item.row.raw_output.sample === f.sample &&
+          item.row.raw_output.label === f.label);
+        const duration = f.elapsed_seconds ?? attempt?.elapsed_seconds;
+        const visible = f.collection_valid && f.expected_http != null ? f.visible_http + "/" + f.expected_http + " HTTP. " : "";
+        return [controls[row.source], f.version || "Unrecorded", f.sample || f.label, (f.collection || "unrecorded") +
+          (f.exit_code == null ? "" : " · exit " + f.exit_code) + (typeof duration === "number" ? " · " + duration.toFixed(2) + " s" : ""),
+        f.collection_valid ? visible + f.raw_alerts + " logged · " + f.attributed.length + " attributed" : "Collection unverified",
+        ({configured: "Reviewed", "not-configured": "Not configured"})[f.capability] || "Unverified", verdict(row.status), row.notes];
+      });
+    for (const name of ["Suricata", "Zeek"]) if (!values.some(row => row[0] === name)) {
+      values.push([name, "Unrecorded", "No result supplied", "Unrecorded", "Unavailable", "Unverified", "Unavailable", "No tool record for this run."]);
     }
-    fragment.append(counts);
-    if (sample.issue) fragment.append(node("p", sample.issue));
-    if (sample.csv) fragment.append(detail(`Listener CSV · ${sample.sample}`, sample.csv));
+    results.append(table(["External control", "Version", "Recording", "Execution", "Observation", "Applicability", "Verdict", "Limitation"],
+      values, "Selected network controls"));
+    for (const {data: sample} of data.events.filter(event => event.kind === "evidence")) {
+      results.append(node("p", sample.sample + ": " + (sample.listener ?? "unrecorded") + " CSV and " +
+        (sample.pcap ?? "unrecorded") + " PCAP requests · " + sample.reconciliation + "."));
+    }
+    const timing = data.events.filter(event => event.kind === "timing");
+    results.append(node("h3", "Timing comparator"), ...(timing.length ? timing.map(({data: row}) => {
+      const f = row.raw_output;
+      return node("p", row.sample + " · " + verdict(row.status) + ". " + (f ?
+        f.check_ins + " requests, " + f.mean_seconds.toFixed(2) + " s mean gap. " : "") + (row.notes || ""));
+    }) : [node("p", "No selected timing result supplied.")]));
+  } else if (!archived) {
+    const tracee = Object.entries(data.kernel || {}).find(([name]) => name.endsWith("/trial.json"))?.[1];
+    const rows = kernelToolNames.map(name => {
+      const raw = name === "Tracee" ? tracee : data.baseline_tools?.[name.toLowerCase()];
+      const state = name !== "Tracee" ? raw?.status : raw?.status === "NOT RUN" ? "not run" :
+        raw?.complete ? "closed" : raw?.started_at || raw?.reason ? "incomplete" : null;
+      return [name, raw?.version || "Unrecorded", raw?.run_id || manifest?.id || job.id,
+        (state || "No result supplied") + (typeof raw?.elapsed === "number" ? " · " + raw.elapsed + " s" : ""),
+        (raw?.reason || "Unavailable") + (typeof raw?.indicators === "number" ? " Indicators: " + raw.indicators + "." : "") +
+          (raw?.workload_pid && raw?.workload_line ? " Recorded workload PID " + raw.workload_pid + "." : ""),
+        raw ? (name === "Tracee" ? "Benign events · signature coverage unverified" : "Benign host observation") : "Unverified",
+        raw ? (name === "Tracee" ? raw.status : "NOT APPLICABLE") : "Unavailable"];
+    });
+    const lifecycle = data.kernel?.["lifecycle/status.json"];
+    results.append(table(["External control", "Version", "Evidence run", "Execution", "Observation / limitation", "Applicability", "Verdict"],
+      rows, "Selected kernel controls"), node("h3", "Custom eBPF cross-view collector"),
+    node("p", lifecycle ? lifecycle.status + ". " + (lifecycle.reason || "") : "No current collector result supplied."),
+    node("p", "A benign observation tests sensor or scanner operation. It does not establish detection of either rootkit technique."));
+  } else {
+    results.append(node("p", "This run replayed the historical evidence shown below. No fresh host scans were part of the replay."));
   }
-  const currentResults = byId("current-results");
-  currentResults.replaceChildren();
-  const reportRows = (data.events || []).findLast(event => event.kind === "matrix")?.data;
-  if (reportRows?.length) currentResults.replaceChildren(comparison(reportRows));
-  for (const { row, excerpts } of tools) {
-    const findings = Object.entries(row.raw_output.logged_signals || {}).map(([id, n]) => `${id} (${n})`);
-    const raw = Object.entries(excerpts).map(([kind, value]) => `${kind}\n${value}`);
-    fragment.append(detail(`${controls[row.source]} · ${row.raw_output.sample} · supporting evidence`,
-      [row.notes, ...(findings.length ? [`Logged IDs: ${findings.join(", ")}`] : []), ...raw].join("\n\n")));
+  if (manifest?.path) {
+    const link = node("a", "Selected source manifest and evidence hashes");
+    link.href = evidenceURL(manifest.path);
+    provenance.append(link);
+    if (manifest.configuration && Object.keys(manifest.configuration).length)
+      provenance.append(detail("Recorded analysis configuration", JSON.stringify(manifest.configuration, null, 2)));
+    const stages = Object.entries(manifest.stages || {});
+    if (stages.length) provenance.append(table(["Stage", "Status", "Detail"],
+      stages.map(([name, stage]) => name === "network" && manifest.stages["network-controls"] && stage.status === "NOT RUN"
+        ? ["Standalone timing input", stage.status, "The control comparison uses its own recordings."]
+        : [name, stage.status, stage.detail]), "Selected evidence stages"));
   }
-  for (const row of timing) {
-    const variation = row.raw_output?.relative_stdev;
-    const detailText = variation == null ? row.notes :
-      `${(100 * variation).toFixed(2)}% interval variation, ${(100 * row.cutoff).toFixed(2)}% cutoff. ${row.notes}`;
-    fragment.append(detail(`Timing · ${row.sample} · ${verdict(row.status)}`, detailText));
-  }
-  for (const item of fragment.querySelectorAll("details")) item.open = expanded.has(item.dataset.label);
-  area.replaceChildren(fragment);
-  if (focused) {
-    [...area.querySelectorAll("details")].find(item => item.dataset.label === focused)
-      ?.querySelector("summary").focus({ preventScroll: true });
-  }
+  provenance.append(node("p", "Use Lab Tools for raw records and the full artifact list."));
 }
 
 function showView(name) {
-  activeView = name;
   for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== name;
   for (const button of document.querySelectorAll("header [data-view]")) {
     if (button.dataset.view === name) button.setAttribute("aria-current", "page");
@@ -453,6 +596,7 @@ for (const button of document.querySelectorAll("[data-view]")) {
 }
 function chooseNetwork(mode) {
   networkMode = mode;
+  byId("network-sample").value = "";
   for (const button of document.querySelectorAll("[data-network]")) button.setAttribute("aria-pressed", button.dataset.network === mode);
   if (lastData) refreshGuide();
 }
@@ -479,7 +623,7 @@ function explain(job, active) {
 
 function refreshGuide() {
   const data = lastData;
-  showNetwork(data, selection);
+  showNetwork(data);
   const kernel = liveKernel(data.selected) ? data.selected : null;
   const network = data.selected?.mode === networkMode ? data.selected : null;
   renderKernel(data);
@@ -498,7 +642,7 @@ function refreshGuide() {
       bar.querySelector('[data-action="stop"]').hidden = !active;
     }
   }
-  byId("report-context").textContent = data.selected ? modes[data.selected.mode] + " · " + data.selected.state : "Select a run in Lab Tools to review its reports.";
+  renderFindings(data);
 }
 
 let previous = "";
@@ -508,7 +652,7 @@ let selection = "";
 let managedStarted = false;
 const modes = {
   "network-preflight": "Network tool readiness", "network-archive": "Archived network validation",
-  "network-live": "Two-VM benign network run", "kernel-preflight": "Kernel tool readiness",
+  "network-live": "Two-VM benign network run", "network-localhost": "Localhost benign network run", "kernel-preflight": "Kernel tool readiness",
   "kernel-archive": "Archived kernel evidence and reports", "kernel-observe": "Benign kernel observation",
   "kernel-baseline": "Benign observation with full defensive scans",
 };
@@ -576,9 +720,8 @@ function renderManager(data) {
   byId("overview").querySelector('[data-action="start"]').disabled = !!data.active || job?.state !== "created";
   byId("overview").querySelector('[data-action="continue"]').disabled = !active || job.state !== "waiting";
   byId("overview").querySelector('[data-action="stop"]').disabled = !active || !["running", "waiting"].includes(job.state);
-  document.querySelector('[data-action="report"]').disabled = !!data.active
-    || !["completed", "inconclusive"].includes(job?.state) || !artifacts.some(name => name.endsWith("/manifest.json"))
-    || job?.mode.endsWith("preflight") || artifacts.some(name => name.startsWith("report/"));
+  document.querySelector('[data-action="report"]').disabled = !!data.active || !finalized(job) || !data.findings_manifest?.ended_at
+    || artifacts.some(name => name.startsWith("report/") || name.startsWith("output/reports/"));
   const links = node("ul");
   links.className = "compact-links";
   for (const name of artifacts) {
@@ -602,7 +745,12 @@ function renderManager(data) {
       kernel.append(item);
     }
   }
-  return artifacts.filter(name => name.endsWith(".docx"));
+  for (const folder of ["report/reports/", "output/reports/"]) {
+    if (folder === "report/reports/" && job?.activity === "report" && job.state !== "completed") continue;
+    const documents = artifacts.filter(name => name.startsWith(folder) && name.endsWith(".docx"));
+    if (documents.length === 4) return documents;
+  }
+  return [];
 }
 
 async function sendAction(action, values) {
@@ -627,6 +775,7 @@ async function action(action, values, messageId = "action-message") {
 }
 function selectRun(id) {
   selection = id;
+  byId("network-sample").value = "";
   previous = "";
   if (lastData) {
     lastData = {...lastData, selected: undefined, events: [], kernel: undefined, tracee_progress: undefined, kernel_console: undefined, baseline_tools: undefined};
@@ -639,6 +788,7 @@ function selectRun(id) {
   byId("activity").textContent = "Loading selected run.";
   for (const button of document.querySelectorAll("[data-action]")) button.disabled = true;
 }
+byId("findings-run").addEventListener("change", event => selectRun(event.target.value));
 byId("new-run").addEventListener("submit", event => {
   event.preventDefault();
   action("create", { mode: byId("mode").value });
@@ -709,14 +859,19 @@ async function poll() {
         initialised = true;
       }
       lastData = data;
-      if (!data.modes && data.events.some(event => event.kind === "topology" && event.data.mode === "archived")) {
-        networkMode = "network-archive";
-        for (const button of document.querySelectorAll("[data-network]")) button.setAttribute("aria-pressed", button.dataset.network === networkMode);
+      if (!data.modes) {
+        const recordedMode = data.events.find(event => event.kind === "topology")?.data.mode;
+        const mode = {archived: "network-archive", distributed: "network-live", live: "network-localhost"}[recordedMode];
+        if (mode && mode !== networkMode) chooseNetwork(mode);
       }
       refreshGuide();
       const reports = data.modes ? renderManager(data) : data.reports;
       const downloads = byId("downloads");
       downloads.replaceChildren(node("h3", "Word reports"));
+      if (data.selected?.activity === "report") {
+        downloads.append(node("p", "Report generation " + data.selected.state +
+          (data.selected.detail ? ". " + data.selected.detail : ".")));
+      }
       if (!reports.length) downloads.append(node("p", "No reports have been generated for this run."));
       else for (const name of reports) {
         const link = node("a", name);
@@ -735,3 +890,5 @@ async function poll() {
   setTimeout(poll, 800);
 }
 poll();
+byId("network-sample").addEventListener("change", () => { if (lastData) showNetwork(lastData); });
+setInterval(updateNetworkElapsed, 1000);
